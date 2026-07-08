@@ -518,7 +518,7 @@ def log_earthquake_event(event_data, results):
         logger.error("记录地震事件失败: %s", e)
 
 @app.get("/logs", response_class=HTMLResponse)
-def view_logs():
+def view_logs(min_mag: float = 0, triggered_only: int = 0):
     events = []
     if os.path.exists(EVENT_LOG_PATH):
         try:
@@ -528,8 +528,17 @@ def view_logs():
             pass
     events = list(reversed(events))
 
-    cards_html = ""
+    filtered = []
     for ev in events:
+        mag = float(ev.get("magnitude", 0))
+        if mag < min_mag:
+            continue
+        if triggered_only and not any(r["triggered"] for r in ev.get("results", [])):
+            continue
+        filtered.append(ev)
+
+    cards_html = ""
+    for ev in filtered:
         results_html = ""
         for r in ev.get("results", []):
             status = "🔴 已触发" if r["triggered"] else "⚪ 未触发"
@@ -560,9 +569,10 @@ def view_logs():
             <div class="results-box">{results_html}</div>
         </div>"""
 
-    if not events:
-        cards_html = '<div class="empty">暂无地震记录，等待 WebSocket 推送数据...</div>'
+    if not filtered:
+        cards_html = '<div class="empty">暂无匹配的地震记录</div>' if events else '<div class="empty">暂无地震记录，等待 WebSocket 推送数据...</div>'
 
+    checked_triggered = "checked" if triggered_only else ""
     return f"""<!DOCTYPE html>
 <html>
 <head>
@@ -571,10 +581,14 @@ def view_logs():
     <title>地震预警日志</title>
     <style>
         body {{ font-family: -apple-system, sans-serif; background: #0f0f1a; color: #e0e0e0; padding: 15px; margin: 0; }}
-        .header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }}
+        .header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }}
         h2 {{ margin: 0; color: #e94560; font-size: 20px; }}
         .btn {{ background: #4a5568; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 13px; }}
         .btn:hover {{ background: #2d3748; }}
+        .filter-bar {{ display: flex; gap: 12px; align-items: center; background: #1a1a2e; padding: 12px; border-radius: 8px; margin-bottom: 15px; flex-wrap: wrap; }}
+        .filter-bar label {{ font-size: 13px; color: #aaa; }}
+        .filter-bar input, .filter-bar select {{ background: #12122a; border: 1px solid #333; color: #e0e0e0; padding: 5px 10px; border-radius: 4px; font-size: 13px; }}
+        .filter-bar .btn {{ padding: 5px 12px; font-size: 12px; }}
         .event-card {{ background: #1a1a2e; border: 1px solid #2a2a4a; border-radius: 10px; padding: 16px; margin-bottom: 12px; }}
         .card-triggered {{ border-left: 4px solid #e94560; }}
         .card-normal {{ border-left: 4px solid #4a5568; }}
@@ -594,18 +608,25 @@ def view_logs():
 </head>
 <body>
     <div class="header">
-        <h2>地震预警日志 (共 {len(events)} 条)</h2>
+        <h2>地震预警日志 ({len(filtered)}/{len(events)} 条)</h2>
         <div>
             <a href="/logs" class="btn" style="margin-right:8px;">刷新</a>
             <a href="/" class="btn">返回面板</a>
         </div>
     </div>
+    <form class="filter-bar" method="get" action="/logs">
+        <label>最低震级:</label>
+        <input type="number" name="min_mag" step="0.5" min="0" max="10" value="{min_mag}">
+        <label><input type="checkbox" name="triggered_only" value="1" {checked_triggered}> 仅已触发</label>
+        <button type="submit" class="btn">筛选</button>
+        <a href="/logs" class="btn" style="text-decoration:none;">重置</a>
+    </form>
     {cards_html}
 </body>
 </html>"""
 
 @app.get("/logs/ws", response_class=HTMLResponse)
-def view_ws_logs():
+def view_ws_logs(level: str = "all"):
     lines = []
     if os.path.exists(WS_LOG_PATH):
         try:
@@ -616,11 +637,21 @@ def view_ws_logs():
             pass
     lines = list(reversed(lines))
 
-    log_html = ""
+    filtered = []
     for l in lines:
         l = l.strip()
         if not l:
             continue
+        if level == "error" and "[ERROR]" not in l:
+            continue
+        if level == "warn" and "[WARN]" not in l:
+            continue
+        if level == "info" and "[INFO]" not in l:
+            continue
+        filtered.append(l)
+
+    log_html = ""
+    for l in filtered:
         if "[ERROR]" in l:
             cls = "log-error"
         elif "[WARN]" in l:
@@ -632,6 +663,12 @@ def view_ws_logs():
     if not log_html:
         log_html = '<div class="empty">暂无连接日志</div>'
 
+    opts = [("all", "全部"), ("info", "INFO"), ("warn", "WARN"), ("error", "ERROR")]
+    options_html = "".join(
+        f'<option value="{v}" {"selected" if level==v else ""}>{l}</option>'
+        for v, l in opts
+    )
+
     return f"""<!DOCTYPE html>
 <html>
 <head>
@@ -640,10 +677,14 @@ def view_ws_logs():
     <title>WebSocket 连接日志</title>
     <style>
         body {{ font-family: -apple-system, sans-serif; background: #0f0f1a; color: #e0e0e0; padding: 15px; margin: 0; }}
-        .header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }}
+        .header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }}
         h2 {{ margin: 0; color: #e94560; font-size: 20px; }}
         .btn {{ background: #4a5568; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 13px; }}
         .btn:hover {{ background: #2d3748; }}
+        .filter-bar {{ display: flex; gap: 12px; align-items: center; background: #1a1a2e; padding: 12px; border-radius: 8px; margin-bottom: 15px; flex-wrap: wrap; }}
+        .filter-bar label {{ font-size: 13px; color: #aaa; }}
+        .filter-bar select {{ background: #12122a; border: 1px solid #333; color: #e0e0e0; padding: 5px 10px; border-radius: 4px; font-size: 13px; }}
+        .filter-bar .btn {{ padding: 5px 12px; font-size: 12px; }}
         .log-box {{ background: #1a1a2e; border: 1px solid #2a2a4a; border-radius: 10px; padding: 15px; max-height: 80vh; overflow-y: auto; }}
         .log-line {{ font-family: monospace; font-size: 13px; padding: 4px 0; border-bottom: 1px solid #1a1a3a; }}
         .log-info {{ color: #4fc3f7; }}
@@ -654,12 +695,18 @@ def view_ws_logs():
 </head>
 <body>
     <div class="header">
-        <h2>WebSocket 连接日志</h2>
+        <h2>WebSocket 连接日志 ({len(filtered)} 条)</h2>
         <div>
             <a href="/logs/ws" class="btn" style="margin-right:8px;">刷新</a>
             <a href="/" class="btn">返回面板</a>
         </div>
     </div>
+    <form class="filter-bar" method="get" action="/logs/ws">
+        <label>日志级别:</label>
+        <select name="level">{options_html}</select>
+        <button type="submit" class="btn">筛选</button>
+        <a href="/logs/ws" class="btn" style="text-decoration:none;">重置</a>
+    </form>
     <div class="log-box">{log_html}</div>
 </body>
 </html>"""
