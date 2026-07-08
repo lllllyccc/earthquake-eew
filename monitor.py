@@ -107,6 +107,22 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, is_test=Fal
         logger.error("预警推送异常: %s - %s", loc_cfg["name"], e)
         return False
 
+WS_LOG_PATH = os.path.expanduser("~/earthquake-eew/ws_connection.log")
+
+def log_ws_event(level, message):
+    try:
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        line = f"[{ts}] [{level}] {message}\n"
+        with open(WS_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(line)
+        with open(WS_LOG_PATH, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+        if len(lines) > 1000:
+            with open(WS_LOG_PATH, "w", encoding="utf-8") as f:
+                f.writelines(lines[-500:])
+    except Exception:
+        pass
+
 def earthquake_monitor_thread():
     ws_url = "wss://ws-api.wolfx.jp/all_eew"
     while True:
@@ -475,21 +491,7 @@ def test_loc(loc_id: int):
     return RedirectResponse(url="/", status_code=303)
 
 EVENT_LOG_PATH = os.path.expanduser("~/earthquake-eew/earthquake_events.json")
-WS_LOG_PATH = os.path.expanduser("~/earthquake-eew/ws_connection.log")
 
-def log_ws_event(level, message):
-    try:
-        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        line = f"[{ts}] [{level}] {message}\n"
-        with open(WS_LOG_PATH, "a", encoding="utf-8") as f:
-            f.write(line)
-        with open(WS_LOG_PATH, "r", encoding="utf-8") as f:
-            lines = f.readlines()
-        if len(lines) > 1000:
-            with open(WS_LOG_PATH, "w", encoding="utf-8") as f:
-                f.writelines(lines[-500:])
-    except Exception:
-        pass
 
 def log_earthquake_event(event_data, results):
     try:
