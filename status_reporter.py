@@ -8,7 +8,6 @@ import sys
 from datetime import datetime
 
 CONFIG_PATH = os.path.expanduser("~/earthquake-eew/config.json")
-EVENT_LOG_PATH = os.path.expanduser("~/earthquake-eew/earthquake_events.json")
 INTERVAL_HOURS = 4
 INTERVAL_SECONDS = INTERVAL_HOURS * 3600
 CHECK_INTERVAL = 300

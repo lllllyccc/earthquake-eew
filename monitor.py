@@ -8,6 +8,7 @@ import logging
 import threading
 from html import escape
 from datetime import datetime
+import socket
 from websocket import create_connection
 from fastapi import FastAPI, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -198,7 +199,6 @@ def api_status():
 def get_server_status():
     try:
         monitor_status = "✅ 运行中"
-        import socket
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             if s.connect_ex(('127.0.0.1', SERVER_PORT)) != 0:
                 monitor_status = "❌ 已停止"
@@ -470,7 +470,6 @@ def test_loc(loc_id: int):
             return HTMLResponse(f'<script>alert("{escape(alert_msg)}");window.location.href="/";</script>')
     return RedirectResponse(url="/", status_code=303)
 
-LOG_PATH = os.path.expanduser("~/earthquake-eew/earthquake.log")
 EVENT_LOG_PATH = os.path.expanduser("~/earthquake-eew/earthquake_events.json")
 
 def log_earthquake_event(event_data, results):
