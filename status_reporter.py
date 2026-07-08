@@ -105,7 +105,7 @@ def check_and_alert(last_alerts=None):
         try:
             last_data_time = datetime.strptime(ws["last_data"], "%Y-%m-%d %H:%M:%S")
             silence_minutes = (now - last_data_time).total_seconds() / 60
-            if silence_minutes > 60:
+            if silence_minutes > 10:
                 if should_alert("data_silence"):
                     push_alert("📡 预警数据中断", f"时间: {now_str}\nWebSocket已连接但超过{int(silence_minutes)}分钟未收到数据！")
                 print(f"[{now_str}] ⚠️ 数据中断{int(silence_minutes)}分钟")
