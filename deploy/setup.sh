@@ -12,8 +12,8 @@ sudo apt install -y python3-pip python3-venv
 
 # 2. 创建项目目录
 echo ">>> 初始化项目目录..."
-mkdir -p ~/earthquake-eew
-cd ~/earthquake-eew
+mkdir -p /home/ubuntu/earthquake-eew
+cd /home/ubuntu/earthquake-eew
 
 # 3. 克隆仓库（如果尚未存在）
 if [ ! -d ".git" ]; then

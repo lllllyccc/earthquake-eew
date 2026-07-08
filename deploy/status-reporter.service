@@ -4,9 +4,9 @@ After=network.target
 
 [Service]
 Type=simple
-User=root
-WorkingDirectory=/root/earthquake-eew
-ExecStart=/root/earthquake-eew/venv/bin/python status_reporter.py --daemon
+User=ubuntu
+WorkingDirectory=/home/ubuntu/earthquake-eew
+ExecStart=/home/ubuntu/earthquake-eew/venv/bin/python status_reporter.py --daemon
 Restart=always
 RestartSec=30
 
