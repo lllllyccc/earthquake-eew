@@ -299,7 +299,7 @@ def index():
         <style>
             .status-container {{ display: flex; background: #e2e8f0; padding: 10px; border-radius: 8px; margin-bottom: 20px; align-items: center; justify-content: space-between; border: 1px solid #cbd5e0; }}
             .status-bar {{ font-size: 14px; color: #2d3748; font-weight: 500; }}
-            .btn-push-status {{ background: #4a5568; color: white; border: none; padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: bold; cursor: pointer; text-decoration: none; }}
+            .btn-push-status {{ background: #4a5568; color: white; border: none; padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: bold; cursor: pointer; text-decoration: none; white-space: nowrap; }}
             .btn-push-status:hover {{ background: #2d3748; }}
             body {{ font-family: -apple-system, sans-serif; background: #f4f6f9; padding: 10px; color: #333; }}
             .container {{ max-width: 600px; margin: 0 auto; }}
@@ -323,10 +323,10 @@ def index():
             
             <div class="status-container">
                 <div class="status-bar">⚙️ {server_status}</div>
-                <div>
-                    <a href="/logs" class="btn-push-status" style="margin-right:8px;">📋 预警日志</a>
-                    <a href="/logs/ws" class="btn-push-status" style="margin-right:8px;">🔌 连接日志</a>
-                    <a href="/push_status" class="btn-push-status">🚀 推送状态到手机</a>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;">
+                    <a href="/logs" class="btn-push-status">📋 预警日志</a>
+                    <a href="/logs/ws" class="btn-push-status">🔌 连接日志</a>
+                    <a href="/push_status" class="btn-push-status">🚀 推送</a>
                 </div>
             </div>
 
