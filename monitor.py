@@ -7,6 +7,7 @@ import time
 import logging
 import threading
 from html import escape
+from datetime import datetime
 from websocket import create_connection
 from fastapi import FastAPI, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -120,6 +121,7 @@ def earthquake_monitor_thread():
                     eq_loc = event_data.get("Location", "未知")
                     logger.info("收到EEW [%s]: %s %.1f级 (%.2f, %.2f)", api_source, eq_loc, mag, eq_lat, eq_lng)
                     
+                    event_results = []
                     for loc in locations_list:
                         distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
                         local_intensity = 1.5 * mag - 3.5 * math.log10(distance + 1) + 1.0
@@ -130,10 +132,21 @@ def earthquake_monitor_thread():
                         
                         in_range = min_i <= local_intensity <= max_i
                         is_close_quake = distance < 50 and min_i <= local_intensity
+                        triggered = (in_range or is_close_quake) and countdown > 0
                         
-                        if (in_range or is_close_quake) and countdown > 0:
+                        event_results.append({
+                            "strategy": loc["name"],
+                            "distance_km": round(distance, 1),
+                            "local_intensity": round(local_intensity, 1),
+                            "countdown_s": countdown,
+                            "triggered": triggered
+                        })
+                        
+                        if triggered:
                             logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f, 倒计时%ds", loc["name"], distance, local_intensity, countdown)
                             trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc)
+                    
+                    log_earthquake_event(event_data, event_results)
                             
         except Exception as e:
             logger.error("地震监控线程异常: %s", e, exc_info=True)
@@ -407,54 +420,115 @@ def test_loc(loc_id: int):
     return RedirectResponse(url="/", status_code=303)
 
 LOG_PATH = os.path.expanduser("~/earthquake-eew/earthquake.log")
+EVENT_LOG_PATH = os.path.expanduser("~/earthquake-eew/earthquake_events.json")
+
+def log_earthquake_event(event_data, results):
+    try:
+        events = []
+        if os.path.exists(EVENT_LOG_PATH):
+            with open(EVENT_LOG_PATH, "r", encoding="utf-8") as f:
+                events = json.load(f)
+        
+        event = {
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "source": event_data.get("api", "unknown"),
+            "location": event_data.get("Location", "未知"),
+            "magnitude": event_data.get("Mag", 0),
+            "latitude": event_data.get("Latitude", 0),
+            "longitude": event_data.get("Longitude", 0),
+            "results": results
+        }
+        events.append(event)
+        events = events[-500:]
+        
+        with open(EVENT_LOG_PATH, "w", encoding="utf-8") as f:
+            json.dump(events, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        logger.error("记录地震事件失败: %s", e)
 
 @app.get("/logs", response_class=HTMLResponse)
 def view_logs():
-    lines = 200
-    log_content = ""
-    if os.path.exists(LOG_PATH):
+    events = []
+    if os.path.exists(EVENT_LOG_PATH):
         try:
-            with open(LOG_PATH, "r", encoding="utf-8", errors="replace") as f:
-                all_lines = f.readlines()
-                recent = all_lines[-lines:] if len(all_lines) > lines else all_lines
-                log_content = "".join(recent)
-        except Exception as e:
-            log_content = f"读取日志失败: {e}"
-    else:
-        log_content = "日志文件不存在"
+            with open(EVENT_LOG_PATH, "r", encoding="utf-8") as f:
+                events = json.load(f)
+        except Exception:
+            pass
+    events = list(reversed(events))
 
-    log_html = ""
-    for l in log_content.splitlines():
-        cls = "error" if "ERROR" in l else "warn" if "WARNING" in l else "info" if "INFO" in l else ""
-        log_html += f'<div class="line {cls}">{escape(l)}</div>'
+    cards_html = ""
+    for ev in events:
+        results_html = ""
+        for r in ev.get("results", []):
+            status = "🔴 已触发" if r["triggered"] else "⚪ 未触发"
+            results_html += f"""
+            <div class="result-row">
+                <span class="result-name">{escape(r['strategy'])}</span>
+                <span>距离 {r['distance_km']}km</span>
+                <span>烈度 {r['local_intensity']}</span>
+                <span>倒计时 {r['countdown_s']}s</span>
+                <span>{status}</span>
+            </div>"""
+        
+        mag = ev.get("magnitude", 0)
+        mag_class = "mag-major" if float(mag) >= 5 else "mag-moderate" if float(mag) >= 3 else "mag-minor"
+        triggered_any = any(r["triggered"] for r in ev.get("results", []))
+        card_class = "card-triggered" if triggered_any else "card-normal"
+        
+        cards_html += f"""
+        <div class="event-card {card_class}">
+            <div class="event-header">
+                <div>
+                    <span class="{mag_class}">M{escape(str(mag))}</span>
+                    <span class="event-loc">{escape(ev.get('location', '未知'))}</span>
+                </div>
+                <span class="event-time">{escape(ev.get('time', ''))}</span>
+            </div>
+            <div class="event-meta">来源: {escape(ev.get('source', ''))} | 坐标: {ev.get('latitude', 0)}, {ev.get('longitude', 0)}</div>
+            <div class="results-box">{results_html}</div>
+        </div>"""
+
+    if not events:
+        cards_html = '<div class="empty">暂无地震记录，等待 WebSocket 推送数据...</div>'
 
     return f"""<!DOCTYPE html>
 <html>
 <head>
     <meta charset="utf-8">
-    <title>预警日志</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>地震预警日志</title>
     <style>
-        body {{ font-family: monospace; background: #1a1a2e; color: #e0e0e0; padding: 15px; margin: 0; }}
-        .header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }}
-        h2 {{ margin: 0; color: #e94560; }}
-        .btn {{ background: #4a5568; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 14px; }}
+        body {{ font-family: -apple-system, sans-serif; background: #0f0f1a; color: #e0e0e0; padding: 15px; margin: 0; }}
+        .header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }}
+        h2 {{ margin: 0; color: #e94560; font-size: 20px; }}
+        .btn {{ background: #4a5568; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 13px; }}
         .btn:hover {{ background: #2d3748; }}
-        .log-box {{ background: #0f0f23; border: 1px solid #333; border-radius: 8px; padding: 15px; max-height: 80vh; overflow-y: auto; white-space: pre-wrap; word-wrap: break-word; font-size: 13px; line-height: 1.6; }}
-        .line {{ border-bottom: 1px solid #1a1a2e; padding: 2px 0; }}
-        .line:hover {{ background: #1a1a3e; }}
-        .error {{ color: #e94560; }}
-        .warn {{ color: #f5a623; }}
-        .info {{ color: #4fc3f7; }}
+        .event-card {{ background: #1a1a2e; border: 1px solid #2a2a4a; border-radius: 10px; padding: 16px; margin-bottom: 12px; }}
+        .card-triggered {{ border-left: 4px solid #e94560; }}
+        .card-normal {{ border-left: 4px solid #4a5568; }}
+        .event-header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }}
+        .event-loc {{ font-size: 16px; font-weight: bold; margin-left: 10px; }}
+        .event-time {{ color: #888; font-size: 13px; }}
+        .event-meta {{ color: #666; font-size: 12px; margin-bottom: 10px; }}
+        .mag-major {{ background: #e94560; color: white; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 14px; }}
+        .mag-moderate {{ background: #f5a623; color: #333; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 14px; }}
+        .mag-minor {{ background: #4a5568; color: white; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 14px; }}
+        .results-box {{ background: #12122a; border-radius: 6px; padding: 10px; }}
+        .result-row {{ display: flex; gap: 15px; padding: 6px 0; border-bottom: 1px solid #1a1a3a; font-size: 13px; flex-wrap: wrap; }}
+        .result-row:last-child {{ border-bottom: none; }}
+        .result-name {{ font-weight: bold; color: #4fc3f7; min-width: 150px; }}
+        .empty {{ text-align: center; color: #666; padding: 40px; font-size: 14px; }}
     </style>
 </head>
 <body>
     <div class="header">
-        <h2>预警日志 (最近{lines}行)</h2>
+        <h2>地震预警日志 (共 {len(events)} 条)</h2>
         <div>
             <a href="/logs" class="btn" style="margin-right:8px;">刷新</a>
             <a href="/" class="btn">返回面板</a>
         </div>
     </div>
-    <div class="log-box">{log_html}</div>
+    {cards_html}
 </body>
 </html>"""
