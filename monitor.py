@@ -258,7 +258,10 @@ def index():
             
             <div class="status-container">
                 <div class="status-bar">⚙️ {server_status}</div>
-                <a href="/push_status" class="btn-push-status">🚀 推送状态到手机</a>
+                <div>
+                    <a href="/logs" class="btn-push-status" style="margin-right:8px;">📋 预警日志</a>
+                    <a href="/push_status" class="btn-push-status">🚀 推送状态到手机</a>
+                </div>
             </div>
 
             {cards_html}
@@ -402,3 +405,56 @@ def test_loc(loc_id: int):
             alert_msg = f"【{c['name']}】分级策略测试已发送，请查收！" if success else "发送失败！"
             return HTMLResponse(f'<script>alert("{escape(alert_msg)}");window.location.href="/";</script>')
     return RedirectResponse(url="/", status_code=303)
+
+LOG_PATH = os.path.expanduser("~/earthquake-eew/earthquake.log")
+
+@app.get("/logs", response_class=HTMLResponse)
+def view_logs():
+    lines = 200
+    log_content = ""
+    if os.path.exists(LOG_PATH):
+        try:
+            with open(LOG_PATH, "r", encoding="utf-8", errors="replace") as f:
+                all_lines = f.readlines()
+                recent = all_lines[-lines:] if len(all_lines) > lines else all_lines
+                log_content = "".join(recent)
+        except Exception as e:
+            log_content = f"读取日志失败: {e}"
+    else:
+        log_content = "日志文件不存在"
+
+    log_html = ""
+    for l in log_content.splitlines():
+        cls = "error" if "ERROR" in l else "warn" if "WARNING" in l else "info" if "INFO" in l else ""
+        log_html += f'<div class="line {cls}">{escape(l)}</div>'
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>预警日志</title>
+    <style>
+        body {{ font-family: monospace; background: #1a1a2e; color: #e0e0e0; padding: 15px; margin: 0; }}
+        .header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }}
+        h2 {{ margin: 0; color: #e94560; }}
+        .btn {{ background: #4a5568; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 14px; }}
+        .btn:hover {{ background: #2d3748; }}
+        .log-box {{ background: #0f0f23; border: 1px solid #333; border-radius: 8px; padding: 15px; max-height: 80vh; overflow-y: auto; white-space: pre-wrap; word-wrap: break-word; font-size: 13px; line-height: 1.6; }}
+        .line {{ border-bottom: 1px solid #1a1a2e; padding: 2px 0; }}
+        .line:hover {{ background: #1a1a3e; }}
+        .error {{ color: #e94560; }}
+        .warn {{ color: #f5a623; }}
+        .info {{ color: #4fc3f7; }}
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h2>预警日志 (最近{lines}行)</h2>
+        <div>
+            <a href="/logs" class="btn" style="margin-right:8px;">刷新</a>
+            <a href="/" class="btn">返回面板</a>
+        </div>
+    </div>
+    <div class="log-box">{log_html}</div>
+</body>
+</html>"""
