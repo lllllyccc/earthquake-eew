@@ -26,6 +26,15 @@ CONFIG_PATH = os.path.expanduser("~/earthquake-eew/config.json")
 SERVER_PORT = int(os.environ.get("EEW_PORT", "8090"))
 _config_lock = threading.Lock()
 
+ws_status = {
+    "connected": False,
+    "last_connect": None,
+    "last_data": None,
+    "last_event": None,
+    "reconnect_count": 0,
+    "error": None
+}
+
 # ==================== 1. 配置读写逻辑 ====================
 def load_config():
     default = [
@@ -103,7 +112,11 @@ def earthquake_monitor_thread():
         ws = None
         try:
             logger.info("正在连接 WebSocket: %s", ws_url)
+            ws_status["error"] = None
             ws = create_connection(ws_url, timeout=60, ping_interval=20, ping_timeout=10)
+            ws_status["connected"] = True
+            ws_status["last_connect"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            ws_status["reconnect_count"] += 1
             logger.info("WebSocket 连接成功")
             while True:
                 result = ws.recv()
@@ -111,6 +124,7 @@ def earthquake_monitor_thread():
                     continue
                 if "heartbeat" in result:
                     continue
+                ws_status["last_data"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 event_data = json.loads(result)
                 
                 if event_data.get("type") == "eew":
@@ -149,8 +163,11 @@ def earthquake_monitor_thread():
                             trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc)
                     
                     log_earthquake_event(event_data, event_results)
+                    ws_status["last_event"] = f"{eq_loc} M{mag}"
                             
         except Exception as e:
+            ws_status["connected"] = False
+            ws_status["error"] = str(e)[:100]
             logger.error("地震监控线程异常: %s", e, exc_info=True)
             time.sleep(5)
         finally:
@@ -276,6 +293,24 @@ def index():
                 <div>
                     <a href="/logs" class="btn-push-status" style="margin-right:8px;">📋 预警日志</a>
                     <a href="/push_status" class="btn-push-status">🚀 推送状态到手机</a>
+                </div>
+            </div>
+
+            <div class="card" style="margin-bottom:15px; padding:15px;">
+                <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+                    <span style="font-size:18px;">🌐</span>
+                    <span style="font-weight:bold; font-size:15px;">上游预警服务器</span>
+                    <span style="margin-left:auto; padding:3px 10px; border-radius:12px; font-size:12px; font-weight:bold; {'background:#c6f6d5; color:#276749;' if ws_status['connected'] else 'background:#fed7d7; color:#c53030;'}">
+                        {'已连接' if ws_status['connected'] else '未连接'}
+                    </span>
+                </div>
+                <div style="font-size:13px; color:#666; line-height:1.8;">
+                    <div>地址: wss://ws-api.wolfx.jp/all_eew</div>
+                    <div>上次连接: {ws_status.get('last_connect', '—')}</div>
+                    <div>上次收到数据: {ws_status.get('last_data', '—')}</div>
+                    <div>最近一次预警: {ws_status.get('last_event', '—')}</div>
+                    <div>重连次数: {ws_status.get('reconnect_count', 0)}</div>
+                    {'<div style="color:#e53e3e;">错误: ' + escape(str(ws_status.get("error", ""))) + '</div>' if ws_status.get('error') else ''}
                 </div>
             </div>
 
