@@ -22,8 +22,10 @@ else
     git pull origin main
 fi
 
-# 4. 安装 Python 依赖
-echo ">>> 安装 Python 依赖..."
+# 4. 创建虚拟环境并安装依赖
+echo ">>> 创建虚拟环境..."
+python3 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
 
 # 5. 创建配置目录
