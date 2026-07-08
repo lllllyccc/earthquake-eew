@@ -27,11 +27,11 @@ def load_push_urls():
             pass
     return urls
 
-def push_alert(title, body, group="EEW_Alert"):
+def push_alert(title, body, group="EEW_Alert", call="1"):
     for url in load_push_urls():
         try:
             full_url = f"{url}/{title}/{body}"
-            params = {"group": group, "level": "critical", "sound": "alarm", "call": "1"}
+            params = {"group": group, "level": "critical", "sound": "alarm", "call": call}
             requests.get(full_url, params=params, timeout=10)
         except Exception:
             pass
@@ -108,7 +108,7 @@ def check_and_alert(last_alerts=None):
             silence_minutes = (now - last_data_time).total_seconds() / 60
             if silence_minutes > 10:
                 if should_alert("data_silence"):
-                    push_alert("📡 预警数据中断", f"时间: {now_str}\nWebSocket已连接但超过{int(silence_minutes)}分钟未收到数据！")
+                    push_alert("📡 预警数据中断", f"时间: {now_str}\nWebSocket已连接但超过{int(silence_minutes)}分钟未收到数据！", call="0")
                 print(f"[{now_str}] ⚠️ 数据中断{int(silence_minutes)}分钟")
                 return
         except Exception:
