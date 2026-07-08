@@ -620,54 +620,78 @@ def view_logs(min_mag: float = 0, triggered_only: int = 0):
 
     checked_triggered = "checked" if triggered_only else ""
     return f"""<!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>地震预警日志</title>
+    <title>预警日志 - 地震预警</title>
     <style>
-        body {{ font-family: -apple-system, sans-serif; background: #0f0f1a; color: #e0e0e0; padding: 15px; margin: 0; }}
-        .header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }}
-        h2 {{ margin: 0; color: #e94560; font-size: 20px; }}
-        .btn {{ background: #4a5568; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 13px; }}
-        .btn:hover {{ background: #2d3748; }}
-        .filter-bar {{ display: flex; gap: 12px; align-items: center; background: #1a1a2e; padding: 12px; border-radius: 8px; margin-bottom: 15px; flex-wrap: wrap; }}
-        .filter-bar label {{ font-size: 13px; color: #aaa; }}
-        .filter-bar input, .filter-bar select {{ background: #12122a; border: 1px solid #333; color: #e0e0e0; padding: 5px 10px; border-radius: 4px; font-size: 13px; }}
-        .filter-bar .btn {{ padding: 5px 12px; font-size: 12px; }}
-        .event-card {{ background: #1a1a2e; border: 1px solid #2a2a4a; border-radius: 10px; padding: 16px; margin-bottom: 12px; }}
-        .card-triggered {{ border-left: 4px solid #e94560; }}
-        .card-normal {{ border-left: 4px solid #4a5568; }}
+        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f8fafc; color: #1e293b; min-height: 100vh; }}
+        nav {{ background: white; border-bottom: 1px solid #e2e8f0; padding: 0 20px; position: sticky; top: 0; z-index: 100; }}
+        .nav-inner {{ max-width: 800px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 56px; }}
+        .nav-brand {{ font-size: 18px; font-weight: 700; color: #e53e3e; display: flex; align-items: center; gap: 8px; }}
+        .nav-links {{ display: flex; gap: 4px; }}
+        .nav-link {{ padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500; color: #64748b; transition: all 0.15s; }}
+        .nav-link:hover {{ background: #f1f5f9; color: #1e293b; }}
+        .nav-link.active {{ background: #e53e3e; color: white; }}
+        .main {{ max-width: 800px; margin: 0 auto; padding: 24px 20px; }}
+        .section-header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }}
+        .section-title {{ font-size: 16px; font-weight: 600; color: #1e293b; }}
+        .filter-bar {{ display: flex; gap: 12px; align-items: center; background: white; padding: 12px 16px; border-radius: 12px; border: 1px solid #e2e8f0; margin-bottom: 16px; flex-wrap: wrap; }}
+        .filter-bar label {{ font-size: 13px; color: #64748b; }}
+        .filter-bar input, .filter-bar select {{ padding: 8px 12px; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 14px; }}
+        .filter-bar input:focus, .filter-bar select:focus {{ outline: none; border-color: #3b82f6; }}
+        .btn {{ padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 500; text-decoration: none; cursor: pointer; border: none; }}
+        .btn-primary {{ background: #3b82f6; color: white; }}
+        .btn-primary:hover {{ background: #2563eb; }}
+        .btn-ghost {{ background: #f1f5f9; color: #64748b; }}
+        .btn-ghost:hover {{ background: #e2e8f0; }}
+        .event-card {{ background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 12px; transition: box-shadow 0.15s; }}
+        .event-card:hover {{ box-shadow: 0 2px 8px rgba(0,0,0,0.06); }}
+        .card-triggered {{ border-left: 4px solid #e53e3e; }}
+        .card-normal {{ border-left: 4px solid #e2e8f0; }}
         .event-header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }}
-        .event-loc {{ font-size: 16px; font-weight: bold; margin-left: 10px; }}
-        .event-time {{ color: #888; font-size: 13px; }}
-        .event-meta {{ color: #666; font-size: 12px; margin-bottom: 10px; }}
-        .mag-major {{ background: #e94560; color: white; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 14px; }}
-        .mag-moderate {{ background: #f5a623; color: #333; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 14px; }}
-        .mag-minor {{ background: #4a5568; color: white; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 14px; }}
-        .results-box {{ background: #12122a; border-radius: 6px; padding: 10px; }}
-        .result-row {{ display: flex; gap: 15px; padding: 6px 0; border-bottom: 1px solid #1a1a3a; font-size: 13px; flex-wrap: wrap; }}
+        .event-loc {{ font-size: 15px; font-weight: 600; color: #1e293b; margin-left: 10px; }}
+        .event-time {{ color: #94a3b8; font-size: 13px; }}
+        .event-meta {{ color: #94a3b8; font-size: 12px; margin-bottom: 12px; }}
+        .mag-major {{ background: #e53e3e; color: white; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 13px; }}
+        .mag-moderate {{ background: #f59e0b; color: white; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 13px; }}
+        .mag-minor {{ background: #94a3b8; color: white; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 13px; }}
+        .results-box {{ background: #f8fafc; border-radius: 8px; padding: 12px; }}
+        .result-row {{ display: flex; gap: 16px; padding: 8px 0; border-bottom: 1px solid #e2e8f0; font-size: 13px; flex-wrap: wrap; align-items: center; }}
         .result-row:last-child {{ border-bottom: none; }}
-        .result-name {{ font-weight: bold; color: #4fc3f7; min-width: 150px; }}
-        .empty {{ text-align: center; color: #666; padding: 40px; font-size: 14px; }}
+        .result-name {{ font-weight: 600; color: #3b82f6; min-width: 120px; }}
+        .result-status {{ font-size: 12px; }}
+        .empty {{ text-align: center; color: #94a3b8; padding: 60px 20px; font-size: 14px; }}
     </style>
 </head>
 <body>
-    <div class="header">
-        <h2>地震预警日志 ({len(filtered)}/{len(events)} 条)</h2>
-        <div>
-            <a href="/logs" class="btn" style="margin-right:8px;">刷新</a>
-            <a href="/" class="btn">返回面板</a>
+    <nav>
+        <div class="nav-inner">
+            <div class="nav-brand">🔴 地震预警</div>
+            <div class="nav-links">
+                <a href="/" class="nav-link">控制台</a>
+                <a href="/map" class="nav-link">地图</a>
+                <a href="/logs" class="nav-link active">日志</a>
+                <a href="/logs/ws" class="nav-link">连接</a>
+            </div>
         </div>
+    </nav>
+    <div class="main">
+        <div class="section-header">
+            <span class="section-title">预警日志 ({len(filtered)}/{len(events)} 条)</span>
+            <a href="/logs" class="btn btn-ghost">刷新</a>
+        </div>
+        <form class="filter-bar" method="get" action="/logs">
+            <label>最低震级:</label>
+            <input type="number" name="min_mag" step="0.5" min="0" max="10" value="{min_mag}" style="width:80px;">
+            <label><input type="checkbox" name="triggered_only" value="1" {checked_triggered}> 仅已触发</label>
+            <button type="submit" class="btn btn-primary">筛选</button>
+            <a href="/logs" class="btn btn-ghost">重置</a>
+        </form>
+        {cards_html}
     </div>
-    <form class="filter-bar" method="get" action="/logs">
-        <label>最低震级:</label>
-        <input type="number" name="min_mag" step="0.5" min="0" max="10" value="{min_mag}">
-        <label><input type="checkbox" name="triggered_only" value="1" {checked_triggered}> 仅已触发</label>
-        <button type="submit" class="btn">筛选</button>
-        <a href="/logs" class="btn" style="text-decoration:none;">重置</a>
-    </form>
-    {cards_html}
 </body>
 </html>"""
 
@@ -716,44 +740,66 @@ def view_ws_logs(level: str = "all"):
     )
 
     return f"""<!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>WebSocket 连接日志</title>
+    <title>连接日志 - 地震预警</title>
     <style>
-        body {{ font-family: -apple-system, sans-serif; background: #0f0f1a; color: #e0e0e0; padding: 15px; margin: 0; }}
-        .header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }}
-        h2 {{ margin: 0; color: #e94560; font-size: 20px; }}
-        .btn {{ background: #4a5568; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 13px; }}
-        .btn:hover {{ background: #2d3748; }}
-        .filter-bar {{ display: flex; gap: 12px; align-items: center; background: #1a1a2e; padding: 12px; border-radius: 8px; margin-bottom: 15px; flex-wrap: wrap; }}
-        .filter-bar label {{ font-size: 13px; color: #aaa; }}
-        .filter-bar select {{ background: #12122a; border: 1px solid #333; color: #e0e0e0; padding: 5px 10px; border-radius: 4px; font-size: 13px; }}
-        .filter-bar .btn {{ padding: 5px 12px; font-size: 12px; }}
-        .log-box {{ background: #1a1a2e; border: 1px solid #2a2a4a; border-radius: 10px; padding: 15px; max-height: 80vh; overflow-y: auto; }}
-        .log-line {{ font-family: monospace; font-size: 13px; padding: 4px 0; border-bottom: 1px solid #1a1a3a; }}
-        .log-info {{ color: #4fc3f7; }}
-        .log-warn {{ color: #f5a623; }}
-        .log-error {{ color: #e94560; }}
-        .empty {{ text-align: center; color: #666; padding: 40px; }}
+        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f8fafc; color: #1e293b; min-height: 100vh; }}
+        nav {{ background: white; border-bottom: 1px solid #e2e8f0; padding: 0 20px; position: sticky; top: 0; z-index: 100; }}
+        .nav-inner {{ max-width: 800px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 56px; }}
+        .nav-brand {{ font-size: 18px; font-weight: 700; color: #e53e3e; display: flex; align-items: center; gap: 8px; }}
+        .nav-links {{ display: flex; gap: 4px; }}
+        .nav-link {{ padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500; color: #64748b; transition: all 0.15s; }}
+        .nav-link:hover {{ background: #f1f5f9; color: #1e293b; }}
+        .nav-link.active {{ background: #e53e3e; color: white; }}
+        .main {{ max-width: 800px; margin: 0 auto; padding: 24px 20px; }}
+        .section-header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }}
+        .section-title {{ font-size: 16px; font-weight: 600; color: #1e293b; }}
+        .filter-bar {{ display: flex; gap: 12px; align-items: center; background: white; padding: 12px 16px; border-radius: 12px; border: 1px solid #e2e8f0; margin-bottom: 16px; flex-wrap: wrap; }}
+        .filter-bar label {{ font-size: 13px; color: #64748b; }}
+        .filter-bar select {{ padding: 8px 12px; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 14px; }}
+        .filter-bar select:focus {{ outline: none; border-color: #3b82f6; }}
+        .btn {{ padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 500; text-decoration: none; cursor: pointer; border: none; }}
+        .btn-primary {{ background: #3b82f6; color: white; }}
+        .btn-primary:hover {{ background: #2563eb; }}
+        .btn-ghost {{ background: #f1f5f9; color: #64748b; }}
+        .btn-ghost:hover {{ background: #e2e8f0; }}
+        .log-box {{ background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; max-height: 75vh; overflow-y: auto; }}
+        .log-line {{ font-family: 'SF Mono', Monaco, monospace; font-size: 13px; padding: 6px 0; border-bottom: 1px solid #f1f5f9; }}
+        .log-info {{ color: #3b82f6; }}
+        .log-warn {{ color: #f59e0b; }}
+        .log-error {{ color: #e53e3e; }}
+        .empty {{ text-align: center; color: #94a3b8; padding: 60px 20px; font-size: 14px; }}
     </style>
 </head>
 <body>
-    <div class="header">
-        <h2>WebSocket 连接日志 ({len(filtered)} 条)</h2>
-        <div>
-            <a href="/logs/ws" class="btn" style="margin-right:8px;">刷新</a>
-            <a href="/" class="btn">返回面板</a>
+    <nav>
+        <div class="nav-inner">
+            <div class="nav-brand">🔴 地震预警</div>
+            <div class="nav-links">
+                <a href="/" class="nav-link">控制台</a>
+                <a href="/map" class="nav-link">地图</a>
+                <a href="/logs" class="nav-link">日志</a>
+                <a href="/logs/ws" class="nav-link active">连接</a>
+            </div>
         </div>
+    </nav>
+    <div class="main">
+        <div class="section-header">
+            <span class="section-title">连接日志 ({len(filtered)} 条)</span>
+            <a href="/logs/ws" class="btn btn-ghost">刷新</a>
+        </div>
+        <form class="filter-bar" method="get" action="/logs/ws">
+            <label>日志级别:</label>
+            <select name="level">{options_html}</select>
+            <button type="submit" class="btn btn-primary">筛选</button>
+            <a href="/logs/ws" class="btn btn-ghost">重置</a>
+        </form>
+        <div class="log-box">{log_html}</div>
     </div>
-    <form class="filter-bar" method="get" action="/logs/ws">
-        <label>日志级别:</label>
-        <select name="level">{options_html}</select>
-        <button type="submit" class="btn">筛选</button>
-        <a href="/logs/ws" class="btn" style="text-decoration:none;">重置</a>
-    </form>
-    <div class="log-box">{log_html}</div>
 </body>
 </html>"""
 
@@ -792,37 +838,49 @@ def api_map_data():
 @app.get("/map", response_class=HTMLResponse)
 def view_map():
     return """<!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>预警地图</title>
+    <title>预警地图 - 地震预警</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <style>
-        body { margin: 0; font-family: -apple-system, sans-serif; }
-        #map { width: 100%; height: 100vh; }
-        .top-bar { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 1000; display: flex; gap: 8px; align-items: center; background: rgba(26,26,46,0.95); padding: 8px 16px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.3); }
-        .top-bar h3 { margin: 0; color: #e94560; font-size: 15px; }
-        .btn { background: #4a5568; color: white; padding: 6px 14px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: bold; }
-        .btn:hover { background: #2d3748; }
-        .legend { position: fixed; bottom: 20px; left: 10px; z-index: 1000; background: rgba(26,26,46,0.95); padding: 12px; border-radius: 8px; font-size: 12px; color: #e0e0e0; }
-        .legend-item { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
-        .legend-dot { width: 12px; height: 12px; border-radius: 50%; }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+        nav { background: white; border-bottom: 1px solid #e2e8f0; padding: 0 20px; position: fixed; top: 0; left: 0; right: 0; z-index: 1000; height: 56px; }
+        .nav-inner { max-width: 100%; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 56px; }
+        .nav-brand { font-size: 18px; font-weight: 700; color: #e53e3e; display: flex; align-items: center; gap: 8px; }
+        .nav-links { display: flex; gap: 4px; }
+        .nav-link { padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500; color: #64748b; transition: all 0.15s; }
+        .nav-link:hover { background: #f1f5f9; color: #1e293b; }
+        .nav-link.active { background: #e53e3e; color: white; }
+        #map { width: 100%; height: calc(100vh - 56px); margin-top: 56px; }
+        .legend { position: fixed; bottom: 20px; left: 20px; z-index: 1000; background: white; padding: 14px 18px; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,0.1); border: 1px solid #e2e8f0; }
+        .legend-title { font-size: 13px; font-weight: 600; color: #1e293b; margin-bottom: 8px; }
+        .legend-item { display: flex; align-items: center; gap: 10px; margin: 6px 0; font-size: 12px; color: #64748b; }
+        .legend-dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid white; box-shadow: 0 1px 3px rgba(0,0,0,0.2); }
         .legend-tri { width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 12px solid; }
     </style>
 </head>
 <body>
-    <div class="top-bar">
-        <h3>预警地图</h3>
-        <a href="/" class="btn">返回面板</a>
-    </div>
+    <nav>
+        <div class="nav-inner">
+            <div class="nav-brand">🔴 地震预警</div>
+            <div class="nav-links">
+                <a href="/" class="nav-link">控制台</a>
+                <a href="/map" class="nav-link active">地图</a>
+                <a href="/logs" class="nav-link">日志</a>
+                <a href="/logs/ws" class="nav-link">连接</a>
+            </div>
+        </div>
+    </nav>
     <div id="map"></div>
     <div class="legend">
-        <div style="font-weight:bold; margin-bottom:6px;">图例</div>
-        <div class="legend-item"><div class="legend-dot" style="background:#3182ce;"></div> 监控设备</div>
-        <div class="legend-item"><div class="legend-tri" style="border-bottom-color:#e94560;"></div> 触发预警的地震</div>
-        <div class="legend-item"><div class="legend-tri" style="border-bottom-color:#f5a623;"></div> 未触发的地震</div>
+        <div class="legend-title">图例</div>
+        <div class="legend-item"><div class="legend-dot" style="background:#3b82f6;"></div> 监控设备</div>
+        <div class="legend-item"><div class="legend-tri" style="border-bottom-color:#e53e3e;"></div> 触发预警的地震</div>
+        <div class="legend-item"><div class="legend-tri" style="border-bottom-color:#f59e0b;"></div> 未触发的地震</div>
     </div>
     <script>
         var map = L.map('map').setView([30, 104], 5);
@@ -831,13 +889,13 @@ def view_map():
         }).addTo(map);
 
         var deviceIcon = L.divIcon({
-            html: '<div style="background:#3182ce;width:14px;height:14px;border-radius:50%;border:2px solid white;box-shadow:0 1px 4px rgba(0,0,0,0.5);"></div>',
+            html: '<div style="background:#3b82f6;width:14px;height:14px;border-radius:50%;border:2px solid white;box-shadow:0 1px 4px rgba(0,0,0,0.3);"></div>',
             iconSize: [14, 14], iconAnchor: [7, 7], className: ''
         });
 
         function eqIcon(color) {
             return L.divIcon({
-                html: '<div style="width:0;height:0;border-left:8px solid transparent;border-right:8px solid transparent;border-bottom:14px solid '+color+';filter:drop-shadow(0 1px 2px rgba(0,0,0,0.5));"></div>',
+                html: '<div style="width:0;height:0;border-left:8px solid transparent;border-right:8px solid transparent;border-bottom:14px solid '+color+';filter:drop-shadow(0 1px 3px rgba(0,0,0,0.3));"></div>',
                 iconSize: [16, 14], iconAnchor: [8, 14], className: ''
             });
         }
@@ -847,14 +905,14 @@ def view_map():
             
             data.devices.forEach(function(d) {
                 var m = L.marker([d.lat, d.lng], {icon: deviceIcon}).addTo(map);
-                m.bindPopup('<b>📍 ' + d.name + '</b><br>烈度范围: ' + d.min_intensity + ' - ' + d.max_intensity);
+                m.bindPopup('<div style="font-family:-apple-system,sans-serif;"><b style="color:#1e293b;">' + d.name + '</b><br><span style="color:#64748b;font-size:12px;">烈度范围: ' + d.min_intensity + ' - ' + d.max_intensity + '</span></div>');
                 bounds.push([d.lat, d.lng]);
             });
 
             data.earthquakes.forEach(function(e) {
-                var color = e.triggered ? '#e94560' : '#f5a623';
+                var color = e.triggered ? '#e53e3e' : '#f59e0b';
                 var m = L.marker([e.lat, e.lng], {icon: eqIcon(color)}).addTo(map);
-                m.bindPopup('<b>M' + e.magnitude + ' ' + e.location + '</b><br>' + e.time + (e.triggered ? '<br>🔴 已触发预警' : ''));
+                m.bindPopup('<div style="font-family:-apple-system,sans-serif;"><b style="color:#1e293b;">M' + e.magnitude + ' ' + e.location + '</b><br><span style="color:#64748b;font-size:12px;">' + e.time + (e.triggered ? ' · 已触发预警' : '') + '</span></div>');
                 bounds.push([e.lat, e.lng]);
             });
 
