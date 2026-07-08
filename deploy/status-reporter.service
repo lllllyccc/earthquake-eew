@@ -1,0 +1,14 @@
+[Unit]
+Description=Earthquake EEW Status Reporter
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/earthquake-eew
+ExecStart=/usr/bin/python3 status_reporter.py --daemon
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

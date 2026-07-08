@@ -3,9 +3,13 @@ import requests
 import socket
 import json
 import os
+import time
+import sys
 from datetime import datetime
 
 CONFIG_PATH = os.path.expanduser("~/earthquake-eew/config.json")
+INTERVAL_HOURS = 4
+INTERVAL_SECONDS = INTERVAL_HOURS * 3600
 
 def load_first_push_url():
     if os.path.exists(CONFIG_PATH):
@@ -54,4 +58,13 @@ def send_status():
         print(f"发送失败: {e}")
 
 if __name__ == "__main__":
-    send_status()
+    if "--daemon" in sys.argv:
+        print(f"状态报告守护进程已启动，每 {INTERVAL_HOURS} 小时推送一次")
+        while True:
+            try:
+                send_status()
+            except Exception as e:
+                print(f"推送异常: {e}")
+            time.sleep(INTERVAL_SECONDS)
+    else:
+        send_status()

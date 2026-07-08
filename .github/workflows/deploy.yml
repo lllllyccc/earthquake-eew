@@ -25,5 +25,6 @@ jobs:
 
             echo ">>> 重启服务..."
             sudo systemctl restart earthquake-eew
+            sudo systemctl restart status-reporter
 
             echo ">>> 部署完成"
