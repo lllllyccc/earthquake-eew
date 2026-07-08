@@ -24,6 +24,11 @@ jobs:
             source venv/bin/activate
             pip install -r requirements.txt -q
 
+            echo ">>> 更新 systemd 服务文件..."
+            sudo cp deploy/earthquake-eew.service /etc/systemd/system/
+            sudo cp deploy/status-reporter.service /etc/systemd/system/
+            sudo systemctl daemon-reload
+
             echo ">>> 重启服务..."
             sudo systemctl restart earthquake-eew
             sudo systemctl restart status-reporter
