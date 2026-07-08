@@ -113,11 +113,13 @@ def earthquake_monitor_thread():
         ws = None
         try:
             logger.info("正在连接 WebSocket: %s", ws_url)
+            log_ws_event("INFO", f"正在连接 {ws_url}")
             ws_status["error"] = None
             ws = create_connection(ws_url, timeout=60, ping_interval=20, ping_timeout=10)
             ws_status["connected"] = True
             ws_status["last_connect"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             ws_status["reconnect_count"] += 1
+            log_ws_event("INFO", f"连接成功 (第{ws_status['reconnect_count']}次)")
             logger.info("WebSocket 连接成功")
             while True:
                 result = ws.recv()
@@ -169,6 +171,7 @@ def earthquake_monitor_thread():
         except Exception as e:
             ws_status["connected"] = False
             ws_status["error"] = str(e)[:100]
+            log_ws_event("ERROR", f"连接断开: {e}")
             logger.error("地震监控线程异常: %s", e, exc_info=True)
             time.sleep(5)
         finally:
@@ -306,6 +309,7 @@ def index():
                 <div class="status-bar">⚙️ {server_status}</div>
                 <div>
                     <a href="/logs" class="btn-push-status" style="margin-right:8px;">📋 预警日志</a>
+                    <a href="/logs/ws" class="btn-push-status" style="margin-right:8px;">🔌 连接日志</a>
                     <a href="/push_status" class="btn-push-status">🚀 推送状态到手机</a>
                 </div>
             </div>
@@ -471,6 +475,21 @@ def test_loc(loc_id: int):
     return RedirectResponse(url="/", status_code=303)
 
 EVENT_LOG_PATH = os.path.expanduser("~/earthquake-eew/earthquake_events.json")
+WS_LOG_PATH = os.path.expanduser("~/earthquake-eew/ws_connection.log")
+
+def log_ws_event(level, message):
+    try:
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        line = f"[{ts}] [{level}] {message}\n"
+        with open(WS_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(line)
+        with open(WS_LOG_PATH, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+        if len(lines) > 1000:
+            with open(WS_LOG_PATH, "w", encoding="utf-8") as f:
+                f.writelines(lines[-500:])
+    except Exception:
+        pass
 
 def log_earthquake_event(event_data, results):
     try:
@@ -580,5 +599,65 @@ def view_logs():
         </div>
     </div>
     {cards_html}
+</body>
+</html>"""
+
+@app.get("/logs/ws", response_class=HTMLResponse)
+def view_ws_logs():
+    lines = []
+    if os.path.exists(WS_LOG_PATH):
+        try:
+            with open(WS_LOG_PATH, "r", encoding="utf-8", errors="replace") as f:
+                all_lines = f.readlines()
+                lines = all_lines[-300:] if len(all_lines) > 300 else all_lines
+        except Exception:
+            pass
+    lines = list(reversed(lines))
+
+    log_html = ""
+    for l in lines:
+        l = l.strip()
+        if not l:
+            continue
+        if "[ERROR]" in l:
+            cls = "log-error"
+        elif "[WARN]" in l:
+            cls = "log-warn"
+        else:
+            cls = "log-info"
+        log_html += f'<div class="log-line {cls}">{escape(l)}</div>'
+
+    if not log_html:
+        log_html = '<div class="empty">暂无连接日志</div>'
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebSocket 连接日志</title>
+    <style>
+        body {{ font-family: -apple-system, sans-serif; background: #0f0f1a; color: #e0e0e0; padding: 15px; margin: 0; }}
+        .header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }}
+        h2 {{ margin: 0; color: #e94560; font-size: 20px; }}
+        .btn {{ background: #4a5568; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 13px; }}
+        .btn:hover {{ background: #2d3748; }}
+        .log-box {{ background: #1a1a2e; border: 1px solid #2a2a4a; border-radius: 10px; padding: 15px; max-height: 80vh; overflow-y: auto; }}
+        .log-line {{ font-family: monospace; font-size: 13px; padding: 4px 0; border-bottom: 1px solid #1a1a3a; }}
+        .log-info {{ color: #4fc3f7; }}
+        .log-warn {{ color: #f5a623; }}
+        .log-error {{ color: #e94560; }}
+        .empty {{ text-align: center; color: #666; padding: 40px; }}
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h2>WebSocket 连接日志</h2>
+        <div>
+            <a href="/logs/ws" class="btn" style="margin-right:8px;">刷新</a>
+            <a href="/" class="btn">返回面板</a>
+        </div>
+    </div>
+    <div class="log-box">{log_html}</div>
 </body>
 </html>"""
