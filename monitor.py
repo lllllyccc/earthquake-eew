@@ -324,6 +324,7 @@ def index():
             <div class="status-container">
                 <div class="status-bar">⚙️ {server_status}</div>
                 <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;">
+                    <a href="/map" class="btn-push-status">🗺️ 地图</a>
                     <a href="/logs" class="btn-push-status">📋 预警日志</a>
                     <a href="/logs/ws" class="btn-push-status">🔌 连接日志</a>
                     <a href="/push_status" class="btn-push-status">🚀 推送</a>
@@ -708,5 +709,114 @@ def view_ws_logs(level: str = "all"):
         <a href="/logs/ws" class="btn" style="text-decoration:none;">重置</a>
     </form>
     <div class="log-box">{log_html}</div>
+</body>
+</html>"""
+
+@app.get("/api/map_data")
+def api_map_data():
+    devices = []
+    cfgs = load_config()
+    for c in cfgs:
+        devices.append({
+            "name": c.get("name", ""),
+            "lat": c.get("MY_LAT", 0),
+            "lng": c.get("MY_LNG", 0),
+            "min_intensity": c.get("MIN_INTENSITY", 0),
+            "max_intensity": c.get("MAX_INTENSITY", 12)
+        })
+    
+    earthquakes = []
+    if os.path.exists(EVENT_LOG_PATH):
+        try:
+            with open(EVENT_LOG_PATH, "r", encoding="utf-8") as f:
+                events = json.load(f)
+            for ev in events[-100:]:
+                earthquakes.append({
+                    "time": ev.get("time", ""),
+                    "location": ev.get("location", ""),
+                    "magnitude": ev.get("magnitude", 0),
+                    "lat": ev.get("latitude", 0),
+                    "lng": ev.get("longitude", 0),
+                    "triggered": any(r.get("triggered") for r in ev.get("results", []))
+                })
+        except Exception:
+            pass
+    
+    return {"devices": devices, "earthquakes": list(reversed(earthquakes))}
+
+@app.get("/map", response_class=HTMLResponse)
+def view_map():
+    return """<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>预警地图</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        body { margin: 0; font-family: -apple-system, sans-serif; }
+        #map { width: 100%; height: 100vh; }
+        .top-bar { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 1000; display: flex; gap: 8px; align-items: center; background: rgba(26,26,46,0.95); padding: 8px 16px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.3); }
+        .top-bar h3 { margin: 0; color: #e94560; font-size: 15px; }
+        .btn { background: #4a5568; color: white; padding: 6px 14px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: bold; }
+        .btn:hover { background: #2d3748; }
+        .legend { position: fixed; bottom: 20px; left: 10px; z-index: 1000; background: rgba(26,26,46,0.95); padding: 12px; border-radius: 8px; font-size: 12px; color: #e0e0e0; }
+        .legend-item { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+        .legend-dot { width: 12px; height: 12px; border-radius: 50%; }
+        .legend-tri { width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 12px solid; }
+    </style>
+</head>
+<body>
+    <div class="top-bar">
+        <h3>预警地图</h3>
+        <a href="/" class="btn">返回面板</a>
+    </div>
+    <div id="map"></div>
+    <div class="legend">
+        <div style="font-weight:bold; margin-bottom:6px;">图例</div>
+        <div class="legend-item"><div class="legend-dot" style="background:#3182ce;"></div> 监控设备</div>
+        <div class="legend-item"><div class="legend-tri" style="border-bottom-color:#e94560;"></div> 触发预警的地震</div>
+        <div class="legend-item"><div class="legend-tri" style="border-bottom-color:#f5a623;"></div> 未触发的地震</div>
+    </div>
+    <script>
+        var map = L.map('map').setView([30, 104], 5);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; OpenStreetMap'
+        }).addTo(map);
+
+        var deviceIcon = L.divIcon({
+            html: '<div style="background:#3182ce;width:14px;height:14px;border-radius:50%;border:2px solid white;box-shadow:0 1px 4px rgba(0,0,0,0.5);"></div>',
+            iconSize: [14, 14], iconAnchor: [7, 7], className: ''
+        });
+
+        function eqIcon(color) {
+            return L.divIcon({
+                html: '<div style="width:0;height:0;border-left:8px solid transparent;border-right:8px solid transparent;border-bottom:14px solid '+color+';filter:drop-shadow(0 1px 2px rgba(0,0,0,0.5));"></div>',
+                iconSize: [16, 14], iconAnchor: [8, 14], className: ''
+            });
+        }
+
+        fetch('/api/map_data').then(r => r.json()).then(function(data) {
+            var bounds = [];
+            
+            data.devices.forEach(function(d) {
+                var m = L.marker([d.lat, d.lng], {icon: deviceIcon}).addTo(map);
+                m.bindPopup('<b>📍 ' + d.name + '</b><br>烈度范围: ' + d.min_intensity + ' - ' + d.max_intensity);
+                bounds.push([d.lat, d.lng]);
+            });
+
+            data.earthquakes.forEach(function(e) {
+                var color = e.triggered ? '#e94560' : '#f5a623';
+                var m = L.marker([e.lat, e.lng], {icon: eqIcon(color)}).addTo(map);
+                m.bindPopup('<b>M' + e.magnitude + ' ' + e.location + '</b><br>' + e.time + (e.triggered ? '<br>🔴 已触发预警' : ''));
+                bounds.push([e.lat, e.lng]);
+            });
+
+            if (bounds.length > 0) {
+                map.fitBounds(bounds, {padding: [50, 50]});
+            }
+        });
+    </script>
 </body>
 </html>"""
