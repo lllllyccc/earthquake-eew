@@ -103,10 +103,12 @@ def earthquake_monitor_thread():
         ws = None
         try:
             logger.info("正在连接 WebSocket: %s", ws_url)
-            ws = create_connection(ws_url, timeout=30)
+            ws = create_connection(ws_url, timeout=60, ping_interval=20, ping_timeout=10)
             logger.info("WebSocket 连接成功")
             while True:
                 result = ws.recv()
+                if not result:
+                    continue
                 if "heartbeat" in result:
                     continue
                 event_data = json.loads(result)
