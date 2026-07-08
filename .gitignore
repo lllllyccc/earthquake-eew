@@ -1,0 +1,8 @@
+# 排除虚拟环境目录
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# 排除包含你个人经纬度、PUSH API Key 的配置文件
+config.json

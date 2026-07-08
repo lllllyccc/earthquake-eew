@@ -1,0 +1,39 @@
+import psutil
+import requests
+import socket
+from datetime import datetime
+
+# 你的专属 Bark 配置
+BARK_KEY = "REDACTED"
+BARK_URL = f"https://api.day.app/{BARK_KEY}"
+
+def check_monitor_status(port=8090):
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if s.connect_ex(('127.0.0.1', port)) == 0:
+                return "✅ 运行中"
+    except:
+        pass
+    return "❌ 已停止"
+
+def send_status():
+    cpu = psutil.cpu_percent(interval=1)
+    mem = psutil.virtual_memory()
+    monitor_status = check_monitor_status(8090)
+    now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    
+    title = "🛡️ 服务器状态报告"
+    content = (f"时间: {now}\n"
+               f"监控: {monitor_status}\n"
+               f"CPU: {cpu}%\n"
+               f"内存: {mem.percent}%")
+
+    try:
+        url = f"{BARK_URL}/{title}/{content}?group=ServerStatus"
+        requests.get(url, timeout=5)
+        print(f"[{now}] 状态汇报已发送，监控状态: {monitor_status}")
+    except Exception as e:
+        print(f"发送失败: {e}")
+
+if __name__ == "__main__":
+    send_status()
