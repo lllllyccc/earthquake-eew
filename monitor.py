@@ -3,16 +3,30 @@ import json
 import math
 import requests
 import os
+import time
+import logging
 import threading
+from html import escape
 from websocket import create_connection
 from fastapi import FastAPI, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    handlers=[
+        logging.FileHandler(os.path.expanduser("~/earthquake-eew/earthquake.log"), encoding="utf-8"),
+        logging.StreamHandler()
+    ]
+)
+logger = logging.getLogger("eew")
+
 CONFIG_PATH = os.path.expanduser("~/earthquake-eew/config.json")
+SERVER_PORT = int(os.environ.get("EEW_PORT", "8090"))
+_config_lock = threading.Lock()
 
 # ==================== 1. 配置读写逻辑 ====================
 def load_config():
-    # 默认加入 MAX_INTENSITY 字段
     default = [
         {
             "id": 1, 
@@ -20,27 +34,32 @@ def load_config():
             "MY_LAT": 26.57, 
             "MY_LNG": 101.71, 
             "MIN_INTENSITY": 1.0, 
-            "MAX_INTENSITY": 2.9, # 👈 烈度上限
-            "SOUND_TYPE": "electronic", # 轻感用电子音
-            "CALL_DURATION": "0", # 不轰炸
+            "MAX_INTENSITY": 2.9,
+            "SOUND_TYPE": "electronic",
+            "CALL_DURATION": "0",
             "PUSH_URL": "https://api.day.app/REDACTED"
         }
     ]
-    if os.path.exists(CONFIG_PATH):
-        try:
-            with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
-                cfg = json.load(f)
-                # 兼容旧配置，如果没有 MAX_INTENSITY 则默认给个 12.0 (即无上限)
-                for c in cfg:
-                    if "MAX_INTENSITY" not in c:
-                        c["MAX_INTENSITY"] = 12.0
-                return cfg
-        except: pass
-    return default
+    with _config_lock:
+        if os.path.exists(CONFIG_PATH):
+            try:
+                with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
+                    cfg = json.load(f)
+                    for c in cfg:
+                        if "MAX_INTENSITY" not in c:
+                            c["MAX_INTENSITY"] = 12.0
+                    return cfg
+            except Exception as e:
+                logger.error("读取配置文件失败: %s", e)
+        return default
 
 def save_config(config_data):
-    with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
-        json.dump(config_data, f, indent=4)
+    with _config_lock:
+        try:
+            with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
+                json.dump(config_data, f, indent=4, ensure_ascii=False)
+        except Exception as e:
+            logger.error("保存配置文件失败: %s", e)
 
 # ==================== 2. 核心计算与烈度区间判定 ====================
 def calculate_distance(lat1, lng1, lat2, lng2):
@@ -55,7 +74,9 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, is_test=Fal
     body = f"【避险通知】{location}发生{mag}级地震！预计{countdown}秒后影响 {loc_cfg['name'].split('(')[0]}，预估烈度{intensity:.1f}级！"
     
     base_push_url = loc_cfg.get("PUSH_URL", "").strip()
-    if not base_push_url: return False
+    if not base_push_url:
+        logger.warning("策略 %s 未配置 PUSH_URL，跳过推送", loc_cfg.get("name"))
+        return False
         
     url = f"{base_push_url}/{title}/{body}"
     params = {
@@ -65,19 +86,28 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, is_test=Fal
         "call": loc_cfg.get("CALL_DURATION", "1")
     }
     try: 
-        res = requests.get(url, params=params)
+        res = requests.get(url, params=params, timeout=10)
+        if res.status_code == 200:
+            logger.info("预警推送成功: %s, 烈度 %.1f", loc_cfg["name"], intensity)
+        else:
+            logger.warning("预警推送失败: %s, HTTP %d", loc_cfg["name"], res.status_code)
         return res.status_code == 200
-    except: 
+    except Exception as e:
+        logger.error("预警推送异常: %s - %s", loc_cfg["name"], e)
         return False
 
 def earthquake_monitor_thread():
     ws_url = "wss://ws-api.wolfx.jp/all_eew"
     while True:
+        ws = None
         try:
-            ws = create_connection(ws_url)
+            logger.info("正在连接 WebSocket: %s", ws_url)
+            ws = create_connection(ws_url, timeout=30)
+            logger.info("WebSocket 连接成功")
             while True:
                 result = ws.recv()
-                if "heartbeat" in result: continue
+                if "heartbeat" in result:
+                    continue
                 event_data = json.loads(result)
                 
                 if event_data.get("type") == "eew" and event_data.get("api") == "cenc_eew":
@@ -87,6 +117,7 @@ def earthquake_monitor_thread():
                     eq_lng = float(event_data["Longitude"])
                     mag = float(event_data["Mag"])
                     eq_loc = event_data["Location"]
+                    logger.info("收到地震预警: %s %.1f级 (%.2f, %.2f)", eq_loc, mag, eq_lat, eq_lng)
                     
                     for loc in locations_list:
                         distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
@@ -96,31 +127,37 @@ def earthquake_monitor_thread():
                         min_i = float(loc["MIN_INTENSITY"])
                         max_i = float(loc["MAX_INTENSITY"])
                         
-                        # 核心改动：不仅要大于等于最低烈度，还要小于等于最高烈度上限
-                        if (min_i <= local_intensity <= max_i and countdown > 0) or (distance < 50 and countdown > 0 and min_i <= local_intensity):
+                        in_range = min_i <= local_intensity <= max_i
+                        is_close_quake = distance < 50 and min_i <= local_intensity
+                        
+                        if (in_range or is_close_quake) and countdown > 0:
                             trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc)
                             
         except Exception as e:
-            import time
+            logger.error("地震监控线程异常: %s", e, exc_info=True)
             time.sleep(5)
+        finally:
+            if ws:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
 
 threading.Thread(target=earthquake_monitor_thread, daemon=True).start()
 
 # ==================== 3. 升级版分级控制面板 ====================
 app = FastAPI()
 def get_server_status():
-    """获取本机运行状态"""
     try:
-        # 简单检查监控进程是否存在
         monitor_status = "✅ 运行中"
-        # 这一行逻辑：检查 8090 是否被监听
         import socket
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            if s.connect_ex(('127.0.0.1', 8090)) != 0:
+            if s.connect_ex(('127.0.0.1', SERVER_PORT)) != 0:
                 monitor_status = "❌ 已停止"
         
         return f"监控: {monitor_status} | CPU: {psutil.cpu_percent()}% | 内存: {psutil.virtual_memory().percent}%"
-    except:
+    except Exception as e:
+        logger.error("获取服务器状态失败: %s", e)
         return "状态获取失败"
 @app.get("/", response_class=HTMLResponse)
 def index():
@@ -129,10 +166,11 @@ def index():
     cards_html = ""
     for c in cfgs:
         push_url_val = c.get("PUSH_URL", "")
+        safe_name = escape(str(c['name']))
         cards_html += f"""
         <div class="card">
             <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #fed7d7; padding-bottom:10px; margin-bottom:15px;">
-                <h3 style="margin:0; color:#c53030;">📍 {c['name']}</h3>
+                <h3 style="margin:0; color:#c53030;">📍 {safe_name}</h3>
                 <div>
                     <a href="/test/{c['id']}" class="btn-test" style="text-decoration:none; margin-right:10px;">⚡ 测试</a>
                     <a href="/delete/{c['id']}" class="btn-del" style="text-decoration:none;" onclick="return confirm('确定删除该配置吗？')">🗑️ 删除</a>
@@ -284,7 +322,6 @@ def push_server_status():
     if not cfgs:
         return HTMLResponse('<script>alert("推送失败：未配置任何监控策略！");window.location.href="/";</script>')
     
-    # 1. 使用 set() 集合自动过滤掉重复的 PUSH_URL 链接
     unique_urls = set()
     for c in cfgs:
         base_push_url = c.get("PUSH_URL", "").strip()
@@ -294,10 +331,8 @@ def push_server_status():
     if not unique_urls:
         return HTMLResponse('<script>alert("推送失败：配置中未找到有效的 PUSH API！");window.location.href="/";</script>')
     
-    # 2. 获取当前最新的硬件状态文本
     status_text = get_server_status()
     
-    # 3. 遍历去重后的链接，每个设备只发送一次
     success_count = 0
     for base_push_url in unique_urls:
         title = "📊 服务器运行状态报告"
@@ -305,18 +340,18 @@ def push_server_status():
         url = f"{base_push_url}/{title}/{body}"
         params = {
             "group": "ServerStatus",
-            "icon": "https://cdn-icons-png.flaticon.com/512/1810/1810673.png", # 状态专属小图标
-            "sound": "calm" # 状态报告用温和的声音
+            "icon": "https://cdn-icons-png.flaticon.com/512/1810/1810673.png",
+            "sound": "calm"
         }
         try:
-            res = requests.get(url, params=params)
+            res = requests.get(url, params=params, timeout=10)
             if res.status_code == 200:
                 success_count += 1
-        except:
-            pass
+        except Exception as e:
+            logger.error("推送服务器状态失败: %s", e)
             
     alert_msg = f"成功向 {success_count} 个独立设备推送了服务器状态！" if success_count > 0 else "推送失败，请检查 PUSH API 配置！"
-    return HTMLResponse(f'<script>alert("{alert_msg}");window.location.href="/";</script>')
+    return HTMLResponse(f'<script>alert("{escape(alert_msg)}");window.location.href="/";</script>')
 @app.post("/update/{loc_id}")
 def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...)):
     cfgs = load_config()
@@ -331,7 +366,7 @@ def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_
             c["PUSH_URL"] = push_url
             break
     save_config(cfgs)
-    return HTMLResponse('<script>alert("当前策略配置更新成功！");window.location.href="/";</script>')
+    return HTMLResponse(f'<script>alert("{escape("当前策略配置更新成功！")}");window.location.href="/";</script>')
 
 @app.post("/add")
 def add_loc(name: str = Form(...), lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...)):
@@ -343,13 +378,17 @@ def add_loc(name: str = Form(...), lat: float = Form(...), lng: float = Form(...
         "SOUND_TYPE": sound, "CALL_DURATION": call, "PUSH_URL": push_url
     })
     save_config(cfgs)
+    logger.info("新增监控策略: %s (ID: %d)", name, new_id)
     return RedirectResponse(url="/", status_code=303)
 
 @app.get("/delete/{loc_id}")
 def delete_loc(loc_id: int):
     cfgs = load_config()
+    deleted = [c for c in cfgs if c["id"] == loc_id]
     cfgs = [c for c in cfgs if c["id"] != loc_id]
     save_config(cfgs)
+    if deleted:
+        logger.info("删除监控策略: %s (ID: %d)", deleted[0]["name"], loc_id)
     return RedirectResponse(url="/", status_code=303)
 
 @app.get("/test/{loc_id}")
@@ -359,5 +398,5 @@ def test_loc(loc_id: int):
         if c["id"] == loc_id:
             success = trigger_bark_alert(location="[策略测试]", mag=6.0, intensity=(c["MIN_INTENSITY"] + c["MAX_INTENSITY"])/2 if c["MAX_INTENSITY"] < 12 else c["MIN_INTENSITY"], countdown=12, loc_cfg=c, is_test=True)
             alert_msg = f"【{c['name']}】分级策略测试已发送，请查收！" if success else "发送失败！"
-            return HTMLResponse(f'<script>alert("{alert_msg}");window.location.href="/";</script>')
+            return HTMLResponse(f'<script>alert("{escape(alert_msg)}");window.location.href="/";</script>')
     return RedirectResponse(url="/", status_code=303)
