@@ -62,25 +62,46 @@ def check_ws_status():
         pass
     return None
 
-def check_and_alert():
+def check_and_alert(last_alerts=None):
     now = datetime.now()
     now_str = now.strftime("%Y-%m-%d %H:%M")
 
+    def should_alert(alert_type, cooldown=300):
+        if last_alerts is None:
+            return True
+        last = last_alerts.get(alert_type, 0)
+        if time.time() - last > cooldown:
+            last_alerts[alert_type] = time.time()
+            return True
+        return False
+
     service_ok = check_service_status()
     if not service_ok:
-        push_alert("🚨 预警服务异常", f"时间: {now_str}\n地震预警服务未运行，端口8090无响应！")
-        print(f"[{now_str}] ⚠️ 服务未运行，已推送告警")
+        time.sleep(10)
+        service_ok = check_service_status()
+    if not service_ok:
+        time.sleep(10)
+        service_ok = check_service_status()
+    if not service_ok:
+        if should_alert("service_down"):
+            push_alert("🚨 预警服务异常", f"时间: {now_str}\n地震预警服务未运行，端口8090无响应！")
+        print(f"[{now_str}] ⚠️ 服务未运行")
         return
 
     ws = check_ws_status()
     if ws is None:
-        push_alert("⚠️ 预警服务异常", f"时间: {now_str}\n服务端口正常但无法获取状态API！")
-        print(f"[{now_str}] ⚠️ 状态API无响应，已推送告警")
+        time.sleep(5)
+        ws = check_ws_status()
+    if ws is None:
+        if should_alert("api_fail"):
+            push_alert("⚠️ 预警服务异常", f"时间: {now_str}\n服务端口正常但无法获取状态API！")
+        print(f"[{now_str}] ⚠️ 状态API无响应")
         return
 
     if not ws["connected"]:
-        push_alert("🔌 WebSocket断开", f"时间: {now_str}\n与上游预警服务器连接已断开！\n错误: {ws.get('error', '未知')}\n重连次数: {ws.get('reconnects', 0)}")
-        print(f"[{now_str}] ⚠️ WebSocket断开，已推送告警")
+        if should_alert("ws_disconnect"):
+            push_alert("🔌 WebSocket断开", f"时间: {now_str}\n与上游预警服务器连接已断开！\n错误: {ws.get('error', '未知')}\n重连次数: {ws.get('reconnects', 0)}")
+        print(f"[{now_str}] ⚠️ WebSocket断开")
         return
 
     if ws["last_data"]:
@@ -88,11 +109,14 @@ def check_and_alert():
             last_data_time = datetime.strptime(ws["last_data"], "%Y-%m-%d %H:%M:%S")
             silence_minutes = (now - last_data_time).total_seconds() / 60
             if silence_minutes > 60:
-                push_alert("📡 预警数据中断", f"时间: {now_str}\nWebSocket已连接但超过{int(silence_minutes)}分钟未收到数据！")
-                print(f"[{now_str}] ⚠️ 数据中断{int(silence_minutes)}分钟，已推送告警")
+                if should_alert("data_silence"):
+                    push_alert("📡 预警数据中断", f"时间: {now_str}\nWebSocket已连接但超过{int(silence_minutes)}分钟未收到数据！")
+                print(f"[{now_str}] ⚠️ 数据中断{int(silence_minutes)}分钟")
                 return
         except Exception:
             pass
+
+    last_alerts.clear()
 
     cpu = psutil.cpu_percent()
     mem = psutil.virtual_memory().percent
@@ -118,15 +142,16 @@ if __name__ == "__main__":
         print(f"状态报告守护进程已启动")
         print(f"  定时报告: 每 {INTERVAL_HOURS} 小时")
         print(f"  健康检测: 每 {CHECK_INTERVAL // 60} 分钟")
-        alert_counter = 0
+        report_counter = 0
+        last_alerts = {}
         while True:
             try:
-                check_and_alert()
+                check_and_alert(last_alerts)
             except Exception as e:
                 print(f"检测异常: {e}")
-            alert_counter += CHECK_INTERVAL
-            if alert_counter >= INTERVAL_SECONDS:
-                alert_counter = 0
+            report_counter += CHECK_INTERVAL
+            if report_counter >= INTERVAL_SECONDS:
+                report_counter = 0
             time.sleep(CHECK_INTERVAL)
     else:
         check_and_alert()
