@@ -781,8 +781,8 @@ def view_map():
     </div>
     <script>
         var map = L.map('map').setView([30, 104], 5);
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            attribution: '&copy; OpenStreetMap'
+        L.tileLayer('https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
+            attribution: '&copy; 高德地图', maxZoom: 18
         }).addTo(map);
 
         var deviceIcon = L.divIcon({
