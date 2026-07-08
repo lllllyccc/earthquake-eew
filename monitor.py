@@ -110,14 +110,15 @@ def earthquake_monitor_thread():
                     continue
                 event_data = json.loads(result)
                 
-                if event_data.get("type") == "eew" and event_data.get("api") == "cenc_eew":
+                if event_data.get("type") == "eew":
+                    api_source = event_data.get("api", "unknown")
                     locations_list = load_config()
                     
-                    eq_lat = float(event_data["Latitude"])
-                    eq_lng = float(event_data["Longitude"])
-                    mag = float(event_data["Mag"])
-                    eq_loc = event_data["Location"]
-                    logger.info("收到地震预警: %s %.1f级 (%.2f, %.2f)", eq_loc, mag, eq_lat, eq_lng)
+                    eq_lat = float(event_data.get("Latitude", 0))
+                    eq_lng = float(event_data.get("Longitude", 0))
+                    mag = float(event_data.get("Mag", 0))
+                    eq_loc = event_data.get("Location", "未知")
+                    logger.info("收到EEW [%s]: %s %.1f级 (%.2f, %.2f)", api_source, eq_loc, mag, eq_lat, eq_lng)
                     
                     for loc in locations_list:
                         distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
@@ -131,6 +132,7 @@ def earthquake_monitor_thread():
                         is_close_quake = distance < 50 and min_i <= local_intensity
                         
                         if (in_range or is_close_quake) and countdown > 0:
+                            logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f, 倒计时%ds", loc["name"], distance, local_intensity, countdown)
                             trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc)
                             
         except Exception as e:
