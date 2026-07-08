@@ -8,8 +8,6 @@ import sys
 from datetime import datetime
 
 CONFIG_PATH = os.path.expanduser("~/earthquake-eew/config.json")
-INTERVAL_HOURS = 4
-INTERVAL_SECONDS = INTERVAL_HOURS * 3600
 CHECK_INTERVAL = 300
 
 def load_push_urls():
@@ -116,41 +114,17 @@ def check_and_alert(last_alerts=None):
             pass
 
     last_alerts.clear()
-
-    cpu = psutil.cpu_percent()
-    mem = psutil.virtual_memory().percent
-    title = "🛡️ 服务器状态正常"
-    body = (f"时间: {now_str}\n"
-            f"监控服务: ✅ 运行中\n"
-            f"WebSocket: ✅ 已连接\n"
-            f"最近数据: {ws.get('last_data', '—')}\n"
-            f"最近预警: {ws.get('last_event', '—')}\n"
-            f"CPU: {cpu}%\n"
-            f"内存: {mem}%")
-
-    for url in load_push_urls():
-        try:
-            full_url = f"{url}/{title}/{body}"
-            requests.get(full_url, params={"group": "ServerStatus", "sound": "calm"}, timeout=10)
-        except Exception:
-            pass
-    print(f"[{now_str}] 状态正常，已推送报告")
+    print(f"[{now_str}] 状态正常")
 
 if __name__ == "__main__":
     if "--daemon" in sys.argv:
-        print(f"状态报告守护进程已启动")
-        print(f"  定时报告: 每 {INTERVAL_HOURS} 小时")
-        print(f"  健康检测: 每 {CHECK_INTERVAL // 60} 分钟")
-        report_counter = 0
+        print(f"健康检测守护进程已启动，每 {CHECK_INTERVAL // 60} 分钟检测一次")
         last_alerts = {}
         while True:
             try:
                 check_and_alert(last_alerts)
             except Exception as e:
                 print(f"检测异常: {e}")
-            report_counter += CHECK_INTERVAL
-            if report_counter >= INTERVAL_SECONDS:
-                report_counter = 0
             time.sleep(CHECK_INTERVAL)
     else:
         check_and_alert()
