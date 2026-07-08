@@ -48,7 +48,7 @@ def load_config():
             "MAX_INTENSITY": 2.9,
             "SOUND_TYPE": "electronic",
             "CALL_DURATION": "0",
-            "PUSH_URL": "https://api.day.app/REDACTED"
+            "PUSH_URL": ""
         }
     ]
     with _config_lock:

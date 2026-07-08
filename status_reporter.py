@@ -8,6 +8,7 @@ import sys
 from datetime import datetime
 
 CONFIG_PATH = os.path.expanduser("~/earthquake-eew/config.json")
+SERVER_PORT = int(os.environ.get("EEW_PORT", "8090"))
 CHECK_INTERVAL = 300
 
 def load_push_urls():
@@ -35,7 +36,7 @@ def push_alert(title, body, group="EEW_Alert"):
         except Exception:
             pass
 
-def check_service_status(port=8090):
+def check_service_status(port=SERVER_PORT):
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             if s.connect_ex(('127.0.0.1', port)) == 0:
@@ -46,7 +47,7 @@ def check_service_status(port=8090):
 
 def check_ws_status():
     try:
-        resp = requests.get("http://127.0.0.1:8090/api/status", timeout=5)
+        resp = requests.get(f"http://127.0.0.1:{SERVER_PORT}/api/status", timeout=5)
         if resp.status_code == 200:
             data = resp.json()
             return {
@@ -66,8 +67,6 @@ def check_and_alert(last_alerts=None):
     now_str = now.strftime("%Y-%m-%d %H:%M")
 
     def should_alert(alert_type, cooldown=300):
-        if last_alerts is None:
-            return True
         last = last_alerts.get(alert_type, 0)
         if time.time() - last > cooldown:
             last_alerts[alert_type] = time.time()
@@ -115,7 +114,6 @@ def check_and_alert(last_alerts=None):
         except Exception:
             pass
 
-    last_alerts.clear()
     print(f"[{now_str}] 状态正常")
 
 if __name__ == "__main__":
