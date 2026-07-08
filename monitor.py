@@ -181,6 +181,20 @@ threading.Thread(target=earthquake_monitor_thread, daemon=True).start()
 
 # ==================== 3. 升级版分级控制面板 ====================
 app = FastAPI()
+
+@app.get("/api/status")
+def api_status():
+    return {
+        "server_ok": True,
+        "ws_connected": ws_status["connected"],
+        "ws_last_data": ws_status.get("last_data"),
+        "ws_last_event": ws_status.get("last_event"),
+        "ws_error": ws_status.get("error"),
+        "ws_reconnects": ws_status.get("reconnect_count", 0),
+        "cpu": psutil.cpu_percent(),
+        "memory": psutil.virtual_memory().percent
+    }
+
 def get_server_status():
     try:
         monitor_status = "✅ 运行中"
