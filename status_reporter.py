@@ -60,6 +60,8 @@ def check_ws_status():
     return None
 
 def check_and_alert(last_alerts=None):
+    if last_alerts is None:
+        last_alerts = {}
     now = datetime.now()
     now_str = now.strftime("%Y-%m-%d %H:%M")
 
