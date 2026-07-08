@@ -235,172 +235,217 @@ def index():
         push_url_val = c.get("PUSH_URL", "")
         safe_name = escape(str(c['name']))
         cards_html += f"""
-        <div class="card">
-            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #fed7d7; padding-bottom:10px; margin-bottom:15px;">
-                <h3 style="margin:0; color:#c53030;">📍 {safe_name}</h3>
+        <div class="strategy-card">
+            <div class="strategy-header" onclick="toggleStrategy({c['id']})">
                 <div>
-                    <a href="/test/{c['id']}" class="btn-test" style="text-decoration:none; margin-right:10px;">⚡ 测试</a>
-                    <a href="/delete/{c['id']}" class="btn-del" style="text-decoration:none;" onclick="return confirm('确定删除该配置吗？')">🗑️ 删除</a>
+                    <div class="strategy-name">{safe_name}</div>
+                    <div class="strategy-meta">烈度 {c['MIN_INTENSITY']} - {c['MAX_INTENSITY']} · {'防空警报' if c['SOUND_TYPE']=='alarm' else '电子音'} · {'持续呼叫' if c['CALL_DURATION']=='1' else '单次提醒'}</div>
+                </div>
+                <div class="strategy-actions">
+                    <a href="/test/{c['id']}" class="btn-test" onclick="event.stopPropagation()">测试</a>
+                    <a href="/delete/{c['id']}" class="btn-del" onclick="event.stopPropagation(); return confirm('确定删除？')">删除</a>
+                    <span id="chevron-{c['id']}" class="chevron">▼</span>
                 </div>
             </div>
-            <form action="/update/{c['id']}" method="post">
-                <div class="form-row">
-                    <div class="form-group">
-                        <label>纬度</label>
-                        <input type="number" step="0.0001" name="lat" value="{c['MY_LAT']}" required>
-                    </div>
-                    <div class="form-group">
-                        <label>经度</label>
-                        <input type="number" step="0.0001" name="lng" value="{c['MY_LNG']}" required>
-                    </div>
-                </div>
-                <div class="form-group">
-                    <label>📱 接收端设备 PUSH API</label>
-                    <input type="text" name="push_url" value="{push_url_val}" required>
-                </div>
-                <div class="form-row">
-                    <div class="form-group">
-                        <label>触发烈度下限 (≥)</label>
-                        <input type="number" step="0.1" name="min_intensity" value="{c['MIN_INTENSITY']}" required>
-                    </div>
-                    <div class="form-group">
-                        <label>触发烈度上限 (≤)</label>
-                        <input type="number" step="0.1" name="max_intensity" value="{c['MAX_INTENSITY']}" required>
-                    </div>
-                </div>
-                <div class="form-row">
-                    <div class="form-group">
-                        <label>警报声音</label>
-                        <select name="sound">
-                            <option value="alarm" {"selected" if c['SOUND_TYPE']=='alarm' else ""}>alarm (防空警报)</option>
-                            <option value="electronic" {"selected" if c['SOUND_TYPE']=='electronic' else ""}>electronic (电子音)</option>
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <label>持续呼叫 (30秒轰炸)</label>
-                        <select name="call">
-                            <option value="1" {"selected" if c['CALL_DURATION']=='1' else ""}>开启 (夜间强震唤醒)</option>
-                            <option value="0" {"selected" if c['CALL_DURATION']=='0' else ""}>关闭 (只响一声/无痕提示)</option>
-                        </select>
-                    </div>
-                </div>
-                <button type="submit" class="btn">💾 保存当前策略</button>
-            </form>
-        </div>
-        """
-
-    return f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>多策略地震预警控制台</title>
-        <style>
-            .status-container {{ display: flex; background: #e2e8f0; padding: 10px; border-radius: 8px; margin-bottom: 20px; align-items: center; justify-content: space-between; border: 1px solid #cbd5e0; }}
-            .status-bar {{ font-size: 14px; color: #2d3748; font-weight: 500; }}
-            .btn-push-status {{ background: #4a5568; color: white; border: none; padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: bold; cursor: pointer; text-decoration: none; white-space: nowrap; }}
-            .btn-push-status:hover {{ background: #2d3748; }}
-            body {{ font-family: -apple-system, sans-serif; background: #f4f6f9; padding: 10px; color: #333; }}
-            .container {{ max-width: 600px; margin: 0 auto; }}
-            .card {{ background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 8px rgba(0,0,0,0.05); margin-bottom: 20px; }}
-            .card-add {{ background: #ebf8ff; border: 2px dashed #63b3ed; }}
-            h2 {{ text-align: center; color: #e53e3e; }}
-            .form-group {{ margin-bottom: 12px; }}
-            .form-row {{ display: flex; gap: 10px; }}
-            .form-row .form-group {{ flex: 1; }}
-            label {{ display: block; font-weight: bold; margin-bottom: 4px; font-size: 13px; }}
-            input, select {{ width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 6px; box-sizing: border-box; font-size: 15px; }}
-            .btn {{ width: 100%; padding: 10px; background: #3182ce; color: white; border: none; border-radius: 6px; font-size: 14px; font-weight: bold; cursor: pointer; }}
-            .btn-add {{ background: #38a169; }}
-            .btn-test {{ background: #ecc94b; color: #744210; padding: 5px 10px; border-radius: 4px; font-size: 12px; font-weight: bold; }}
-            .btn-del {{ background: #e53e3e; color: white; padding: 5px 10px; border-radius: 4px; font-size: 12px; font-weight: bold; }}
-        </style>
-    </head>
-    <body>
-        <div class="container">
-            <h2>🚨 烈度分级定制预警面板</h2>
-            
-            <div class="status-container">
-                <div class="status-bar">⚙️ {server_status}</div>
-                <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;">
-                    <a href="/map" class="btn-push-status">🗺️ 地图</a>
-                    <a href="/logs" class="btn-push-status">📋 预警日志</a>
-                    <a href="/logs/ws" class="btn-push-status">🔌 连接日志</a>
-                    <a href="/push_status" class="btn-push-status">🚀 推送</a>
-                </div>
-            </div>
-
-            <div class="card" style="margin-bottom:15px; padding:15px;">
-                <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
-                    <span style="font-size:18px;">🌐</span>
-                    <span style="font-weight:bold; font-size:15px;">上游预警服务器</span>
-                    <span style="margin-left:auto; padding:3px 10px; border-radius:12px; font-size:12px; font-weight:bold; {'background:#c6f6d5; color:#276749;' if ws_status['connected'] else 'background:#fed7d7; color:#c53030;'}">
-                        {'已连接' if ws_status['connected'] else '未连接'}
-                    </span>
-                </div>
-                <div style="font-size:13px; color:#666; line-height:1.8;">
-                    <div>地址: wss://ws-api.wolfx.jp/all_eew</div>
-                    <div>上次连接: {ws_status.get('last_connect', '—')}</div>
-                    <div>上次收到数据: {ws_status.get('last_data', '—')}</div>
-                    <div>最近一次预警: {ws_status.get('last_event', '—')}</div>
-                    <div>重连次数: {ws_status.get('reconnect_count', 0)}</div>
-                    {'<div style="color:#e53e3e;">错误: ' + escape(str(ws_status.get("error", ""))) + '</div>' if ws_status.get('error') else ''}
-                </div>
-            </div>
-
-            {cards_html}
-            <div class="card card-add">
-                <h3 style="margin-top:0; color:#2b6cb0;">➕ 添加新的监控策略</h3>
-                <form action="/add" method="post">
-                    <div class="form-group">
-                        <label>策略区分名称</label>
-                        <input type="text" name="name" placeholder="例如：成都 (微震轻感提醒) 或 成都 (强震全面轰炸)" required>
-                    </div>
+            <div id="strategy-{c['id']}" class="strategy-body">
+                <form action="/update/{c['id']}" method="post">
                     <div class="form-row">
-                        <div class="form-group">
-                            <label>纬度</label>
-                            <input type="number" step="0.0001" name="lat" required>
-                        </div>
-                        <div class="form-group">
-                            <label>经度</label>
-                            <input type="number" step="0.0001" name="lng" required>
-                        </div>
+                        <div class="form-group"><label>纬度</label><input type="number" step="0.0001" name="lat" value="{c['MY_LAT']}" required></div>
+                        <div class="form-group"><label>经度</label><input type="number" step="0.0001" name="lng" value="{c['MY_LNG']}" required></div>
                     </div>
-                    <div class="form-group">
-                        <label>📱 接收端设备 PUSH API</label>
-                        <input type="text" name="push_url" placeholder="https://api.day.app/输入该设备的Key" required>
-                    </div>
+                    <div class="form-group"><label>Bark PUSH URL</label><input type="text" name="push_url" value="{push_url_val}" required></div>
                     <div class="form-row">
-                        <div class="form-group">
-                            <label>触发烈度下限 (≥)</label>
-                            <input type="number" step="0.1" name="min_intensity" value="1.0" required>
-                        </div>
-                        <div class="form-group">
-                            <label>触发烈度上限 (≤)</label>
-                            <input type="number" step="0.1" name="max_intensity" value="12.0" required>
-                        </div>
+                        <div class="form-group"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="{c['MIN_INTENSITY']}" required></div>
+                        <div class="form-group"><label>烈度上限</label><input type="number" step="0.1" name="max_intensity" value="{c['MAX_INTENSITY']}" required></div>
                     </div>
                     <div class="form-row">
                         <div class="form-group">
                             <label>警报声音</label>
                             <select name="sound">
-                                <option value="alarm">alarm (防空警报)</option>
-                                <option value="electronic">electronic (电子音)</option>
+                                <option value="alarm" {"selected" if c['SOUND_TYPE']=='alarm' else ""}>防空警报</option>
+                                <option value="electronic" {"selected" if c['SOUND_TYPE']=='electronic' else ""}>电子音</option>
                             </select>
                         </div>
                         <div class="form-group">
                             <label>持续呼叫</label>
                             <select name="call">
-                                <option value="1">开启</option>
-                                <option value="0">关闭</option>
+                                <option value="0" {"selected" if c['CALL_DURATION']=='0' else ""}>关闭</option>
+                                <option value="1" {"selected" if c['CALL_DURATION']=='1' else ""}>开启</option>
                             </select>
                         </div>
                     </div>
-                    <button type="submit" class="btn btn-add">➕ 确认添加策略</button>
+                    <button type="submit" class="btn-save">保存修改</button>
                 </form>
             </div>
         </div>
+        """
+
+    return f"""
+    <!DOCTYPE html>
+    <html lang="zh-CN">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>地震预警控制台</title>
+        <style>
+            * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f8fafc; color: #1e293b; min-height: 100vh; }}
+            
+            nav {{ background: white; border-bottom: 1px solid #e2e8f0; padding: 0 20px; position: sticky; top: 0; z-index: 100; }}
+            .nav-inner {{ max-width: 800px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 56px; }}
+            .nav-brand {{ font-size: 18px; font-weight: 700; color: #e53e3e; display: flex; align-items: center; gap: 8px; }}
+            .nav-links {{ display: flex; gap: 4px; }}
+            .nav-link {{ padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500; color: #64748b; transition: all 0.15s; }}
+            .nav-link:hover {{ background: #f1f5f9; color: #1e293b; }}
+            .nav-link.active {{ background: #e53e3e; color: white; }}
+            
+            .main {{ max-width: 800px; margin: 0 auto; padding: 24px 20px; }}
+            
+            .dashboard {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 24px; }}
+            .stat-card {{ background: white; border-radius: 12px; padding: 16px; border: 1px solid #e2e8f0; }}
+            .stat-icon {{ width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 18px; margin-bottom: 10px; }}
+            .stat-icon.green {{ background: #dcfce7; }}
+            .stat-icon.blue {{ background: #dbeafe; }}
+            .stat-icon.orange {{ background: #fed7aa; }}
+            .stat-icon.red {{ background: #fecaca; }}
+            .stat-value {{ font-size: 20px; font-weight: 700; color: #1e293b; margin-bottom: 2px; }}
+            .stat-label {{ font-size: 12px; color: #94a3b8; }}
+            
+            .section {{ margin-bottom: 24px; }}
+            .section-header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }}
+            .section-title {{ font-size: 16px; font-weight: 600; color: #1e293b; }}
+            
+            .strategy-card {{ background: white; border: 1px solid #e2e8f0; border-radius: 12px; margin-bottom: 12px; overflow: hidden; }}
+            .strategy-header {{ padding: 16px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; transition: background 0.15s; }}
+            .strategy-header:hover {{ background: #f8fafc; }}
+            .strategy-name {{ font-weight: 600; font-size: 15px; color: #1e293b; }}
+            .strategy-meta {{ font-size: 13px; color: #94a3b8; margin-top: 4px; }}
+            .strategy-actions {{ display: flex; gap: 8px; }}
+            .strategy-actions a {{ padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: 500; text-decoration: none; }}
+            .btn-test {{ background: #fef3c7; color: #92400e; }}
+            .btn-del {{ background: #fee2e2; color: #991b1b; }}
+            .strategy-body {{ padding: 0 16px 16px; display: none; border-top: 1px solid #f1f5f9; }}
+            .strategy-body.open {{ display: block; padding-top: 16px; }}
+            .strategy-body form {{ display: flex; flex-direction: column; gap: 12px; }}
+            .form-row {{ display: flex; gap: 12px; }}
+            .form-row > div {{ flex: 1; }}
+            .form-group label {{ display: block; font-size: 12px; font-weight: 500; color: #64748b; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px; }}
+            .form-group input, .form-group select {{ width: 100%; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 14px; transition: border-color 0.15s; }}
+            .form-group input:focus, .form-group select:focus {{ outline: none; border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59,130,246,0.1); }}
+            .btn-save {{ padding: 10px 20px; background: #3b82f6; color: white; border: none; border-radius: 8px; font-size: 14px; font-weight: 500; cursor: pointer; transition: background 0.15s; }}
+            .btn-save:hover {{ background: #2563eb; }}
+            
+            .add-card {{ background: white; border: 2px dashed #cbd5e0; border-radius: 12px; padding: 20px; text-align: center; cursor: pointer; transition: all 0.15s; }}
+            .add-card:hover {{ border-color: #3b82f6; background: #f8fafc; }}
+            .add-card-text {{ color: #64748b; font-size: 14px; }}
+            .add-form {{ display: none; background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; }}
+            .add-form.open {{ display: block; }}
+            
+            .badge {{ display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 500; }}
+            .badge-green {{ background: #dcfce7; color: #166534; }}
+            .badge-red {{ background: #fee2e2; color: #991b1b; }}
+            .badge-gray {{ background: #f1f5f9; color: #64748b; }}
+            
+            .chevron {{ transition: transform 0.2s; font-size: 12px; color: #94a3b8; }}
+            .chevron.open {{ transform: rotate(180deg); }}
+        </style>
+    </head>
+    <body>
+        <nav>
+            <div class="nav-inner">
+                <div class="nav-brand">🔴 地震预警</div>
+                <div class="nav-links">
+                    <a href="/" class="nav-link active">控制台</a>
+                    <a href="/map" class="nav-link">地图</a>
+                    <a href="/logs" class="nav-link">日志</a>
+                    <a href="/logs/ws" class="nav-link">连接</a>
+                </div>
+            </div>
+        </nav>
+        
+        <div class="main">
+            <div class="dashboard">
+                <div class="stat-card">
+                    <div class="stat-icon {'green' if ws_status['connected'] else 'red'}">🌐</div>
+                    <div class="stat-value">{'已连接' if ws_status['connected'] else '断开'}</div>
+                    <div class="stat-label">WebSocket 状态</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon blue">📊</div>
+                    <div class="stat-value">{ws_status.get('reconnect_count', 0)}</div>
+                    <div class="stat-label">重连次数</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon orange">⚡</div>
+                    <div class="stat-value">{len(cfgs)}</div>
+                    <div class="stat-label">监控策略</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon green">📡</div>
+                    <div class="stat-value" style="font-size:14px; line-height:1.4;">{ws_status.get('last_event', '—')[:12] if ws_status.get('last_event') else '—'}</div>
+                    <div class="stat-label">最近预警</div>
+                </div>
+            </div>
+            
+            <div class="section">
+                <div class="section-header">
+                    <span class="section-title">监控策略</span>
+                    <button class="btn-save" onclick="toggleAddForm()" style="width:auto; padding:8px 16px; font-size:13px;">+ 添加策略</button>
+                </div>
+                
+                <div id="addForm" class="add-form">
+                    <form action="/add" method="post">
+                        <div class="form-group">
+                            <label>策略名称</label>
+                            <input type="text" name="name" placeholder="例如：成都 (微震轻感提醒)" required>
+                        </div>
+                        <div class="form-row">
+                            <div class="form-group"><label>纬度</label><input type="number" step="0.0001" name="lat" required></div>
+                            <div class="form-group"><label>经度</label><input type="number" step="0.0001" name="lng" required></div>
+                        </div>
+                        <div class="form-group">
+                            <label>Bark PUSH URL</label>
+                            <input type="text" name="push_url" placeholder="https://api.day.app/你的Key" required>
+                        </div>
+                        <div class="form-row">
+                            <div class="form-group"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="1.0" required></div>
+                            <div class="form-group"><label>烈度上限</label><input type="number" step="0.1" name="max_intensity" value="12.0" required></div>
+                        </div>
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label>警报声音</label>
+                                <select name="sound">
+                                    <option value="alarm">防空警报</option>
+                                    <option value="electronic">电子音</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label>持续呼叫</label>
+                                <select name="call">
+                                    <option value="0">关闭</option>
+                                    <option value="1">开启</option>
+                                </select>
+                            </div>
+                        </div>
+                        <button type="submit" class="btn-save">确认添加</button>
+                    </form>
+                </div>
+                
+                {cards_html}
+            </div>
+        </div>
+        
+        <script>
+        function toggleAddForm() {{
+            document.getElementById('addForm').classList.toggle('open');
+        }}
+        function toggleStrategy(id) {{
+            var body = document.getElementById('strategy-' + id);
+            var chevron = document.getElementById('chevron-' + id);
+            body.classList.toggle('open');
+            chevron.classList.toggle('open');
+        }}
+        </script>
     </body>
     </html>
     """
