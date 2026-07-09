@@ -145,7 +145,6 @@ def earthquake_monitor_thread():
             ws_status["connected"] = True
             ws_status["last_connect"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             ws_status["reconnect_count"] += 1
-            backoff = 5
             log_ws_event("INFO", f"连接成功 (第{ws_status['reconnect_count']}次)")
             logger.info("WebSocket 连接成功")
             while True:
@@ -154,6 +153,9 @@ def earthquake_monitor_thread():
                     continue
                 if "heartbeat" in result:
                     continue
+                if backoff > 5:
+                    backoff = 5
+                    log_ws_event("INFO", "收到数据，退避重置")
                 ws_status["last_data"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 event_data = json.loads(result)
                 
