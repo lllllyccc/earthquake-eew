@@ -120,21 +120,24 @@ def log_ws_event(level, message):
         if len(lines) > 1000:
             with open(WS_LOG_PATH, "w", encoding="utf-8") as f:
                 f.writelines(lines[-500:])
-    except Exception:
-        pass
+    except Exception as e:
+        logger.error("写入WS日志失败: %s", e)
 
 def earthquake_monitor_thread():
     ws_url = "wss://ws-api.wolfx.jp/all_eew"
+    backoff = 5
+    max_backoff = 120
     while True:
         ws = None
         try:
             logger.info("正在连接 WebSocket: %s", ws_url)
             log_ws_event("INFO", f"正在连接 {ws_url}")
             ws_status["error"] = None
-            ws = create_connection(ws_url, timeout=60, ping_interval=20, ping_timeout=10)
+            ws = create_connection(ws_url, timeout=30, ping_interval=20, ping_timeout=10)
             ws_status["connected"] = True
             ws_status["last_connect"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             ws_status["reconnect_count"] += 1
+            backoff = 5
             log_ws_event("INFO", f"连接成功 (第{ws_status['reconnect_count']}次)")
             logger.info("WebSocket 连接成功")
             while True:
@@ -186,10 +189,13 @@ def earthquake_monitor_thread():
                             
         except Exception as e:
             ws_status["connected"] = False
-            ws_status["error"] = str(e)[:100]
-            log_ws_event("ERROR", f"连接断开: {e}")
+            ws_status["error"] = str(e)[:200]
+            error_msg = f"连接异常: {type(e).__name__}: {e}"
+            log_ws_event("ERROR", error_msg)
             logger.error("地震监控线程异常: %s", e, exc_info=True)
-            time.sleep(5)
+            logger.info("等待 %d 秒后重连...", backoff)
+            time.sleep(backoff)
+            backoff = min(backoff * 2, max_backoff)
         finally:
             if ws:
                 try:
