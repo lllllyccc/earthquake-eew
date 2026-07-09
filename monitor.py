@@ -33,7 +33,14 @@ ws_status = {
     "last_data": None,
     "last_event": None,
     "reconnect_count": 0,
-    "error": None
+    "error": None,
+    "source": "websocket"
+}
+
+backup_status = {
+    "active": False,
+    "last_check": None,
+    "last_event_id": None
 }
 
 # ==================== 1. 配置读写逻辑 ====================
@@ -205,6 +212,92 @@ def earthquake_monitor_thread():
 
 threading.Thread(target=earthquake_monitor_thread, daemon=True).start()
 
+# ==================== 备用数据源：轮询 USGS 地震 API ====================
+def backup_polling_thread():
+    USGS_API = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/significant_hour.geojson"
+    POLL_INTERVAL = 10
+    
+    while True:
+        time.sleep(POLL_INTERVAL)
+        
+        if ws_status["connected"]:
+            backup_status["active"] = False
+            continue
+        
+        try:
+            backup_status["last_check"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            resp = requests.get(USGS_API, timeout=10)
+            if resp.status_code != 200:
+                continue
+            
+            data = resp.json()
+            features = data.get("features", [])
+            
+            for feature in features:
+                eq_id = feature.get("id", "")
+                if eq_id == backup_status.get("last_event_id"):
+                    continue
+                
+                props = feature.get("properties", {})
+                coords = feature.get("geometry", {}).get("coordinates", [0, 0, 0])
+                
+                eq_lat = coords[1]
+                eq_lng = coords[0]
+                mag = props.get("mag", 0)
+                eq_loc = props.get("place", "未知")
+                eq_time = props.get("time", 0) / 1000
+                
+                if time.time() - eq_time > 300:
+                    continue
+                
+                backup_status["last_event_id"] = eq_id
+                backup_status["active"] = True
+                
+                logger.info("[备用源] 收到地震数据: %s M%.1f (%.2f, %.2f)", eq_loc, mag, eq_lat, eq_lng)
+                
+                locations_list = load_config()
+                event_results = []
+                for loc in locations_list:
+                    distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
+                    local_intensity = 1.5 * mag - 3.5 * math.log10(distance + 1) + 1.0
+                    countdown = int(distance / 4.0)
+                    
+                    min_i = float(loc["MIN_INTENSITY"])
+                    max_i = float(loc["MAX_INTENSITY"])
+                    
+                    in_range = min_i <= local_intensity <= max_i
+                    is_close_quake = distance < 50 and min_i <= local_intensity
+                    triggered = (in_range or is_close_quake) and countdown > 0
+                    
+                    event_results.append({
+                        "strategy": loc["name"],
+                        "distance_km": round(distance, 1),
+                        "local_intensity": round(local_intensity, 1),
+                        "countdown_s": countdown,
+                        "triggered": triggered
+                    })
+                    
+                    if triggered:
+                        logger.info("[备用源] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f", loc["name"], distance, local_intensity)
+                        trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc)
+                
+                backup_event = {
+                    "type": "eew",
+                    "api": "usgs_backup",
+                    "Location": eq_loc,
+                    "Mag": mag,
+                    "Latitude": eq_lat,
+                    "Longitude": eq_lng
+                }
+                log_earthquake_event(backup_event, event_results)
+                ws_status["last_event"] = f"{eq_loc} M{mag}"
+                ws_status["last_data"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                
+        except Exception as e:
+            logger.error("[备用源] 轮询异常: %s", e)
+
+threading.Thread(target=backup_polling_thread, daemon=True).start()
+
 # ==================== 3. 升级版分级控制面板 ====================
 app = FastAPI()
 
@@ -217,6 +310,9 @@ def api_status():
         "ws_last_event": ws_status.get("last_event"),
         "ws_error": ws_status.get("error"),
         "ws_reconnects": ws_status.get("reconnect_count", 0),
+        "ws_source": ws_status.get("source", "websocket"),
+        "backup_active": backup_status.get("active", False),
+        "backup_last_check": backup_status.get("last_check"),
         "cpu": psutil.cpu_percent(),
         "memory": psutil.virtual_memory().percent
     }
@@ -372,9 +468,9 @@ def index():
         <div class="main">
             <div class="dashboard">
                 <div class="stat-card">
-                    <div class="stat-icon {'green' if ws_status['connected'] else 'red'}">🌐</div>
-                    <div class="stat-value">{'已连接' if ws_status['connected'] else '断开'}</div>
-                    <div class="stat-label">WebSocket 状态</div>
+                    <div class="stat-icon {'green' if ws_status['connected'] else ('orange' if backup_status.get('active') else 'red')}">🌐</div>
+                    <div class="stat-value">{'已连接' if ws_status['connected'] else ('备用源' if backup_status.get('active') else '断开')}</div>
+                    <div class="stat-label">数据源状态</div>
                 </div>
                 <div class="stat-card">
                     <div class="stat-icon blue">📊</div>
