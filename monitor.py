@@ -224,8 +224,10 @@ def backup_polling_thread():
             backup_status["active"] = False
             continue
         
+        backup_status["active"] = True
+        backup_status["last_check"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        
         try:
-            backup_status["last_check"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             resp = requests.get(USGS_API, timeout=10)
             if resp.status_code != 200:
                 continue
@@ -308,6 +310,10 @@ def p2pquake_websocket_thread():
             logger.info("[P2P] 正在连接: %s", P2P_WS_URL)
             ws = create_connection(P2P_WS_URL, timeout=30)
             logger.info("[P2P] 连接成功")
+            
+            if not ws_status["connected"]:
+                backup_status["active"] = True
+                backup_status["last_check"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             
             while True:
                 result = ws.recv()

@@ -63,6 +63,7 @@ def check_ws_status():
             data = resp.json()
             return {
                 "connected": data.get("ws_connected", False),
+                "backup_active": data.get("backup_active", False),
                 "last_data": data.get("ws_last_data"),
                 "error": data.get("ws_error"),
                 "reconnects": data.get("ws_reconnects", 0)
@@ -108,9 +109,12 @@ def check_and_alert(last_alerts=None):
         return
 
     if not ws["connected"]:
-        if should_alert("ws_disconnect"):
-            push_alert("🔌 WebSocket断开", f"时间: {now_str}\n与上游预警服务器连接已断开！\n错误: {ws.get('error', '未知')}\n重连次数: {ws.get('reconnects', 0)}")
-        logger.warning("WebSocket断开")
+        if ws.get("backup_active"):
+            logger.info("主源断开，备用源运行中")
+        else:
+            if should_alert("ws_disconnect"):
+                push_alert("🔌 WebSocket断开", f"时间: {now_str}\n主源和备用源均不可用！\n错误: {ws.get('error', '未知')}\n重连次数: {ws.get('reconnects', 0)}")
+            logger.warning("WebSocket断开，无备用源")
         return
 
     if ws["last_data"]:
@@ -118,8 +122,9 @@ def check_and_alert(last_alerts=None):
             last_data_time = datetime.strptime(ws["last_data"], "%Y-%m-%d %H:%M:%S")
             silence_minutes = (now - last_data_time).total_seconds() / 60
             if silence_minutes > 10:
-                if should_alert("data_silence"):
-                    push_alert("📡 预警数据中断", f"时间: {now_str}\nWebSocket已连接但超过{int(silence_minutes)}分钟未收到数据！", call="0")
+                if not ws.get("backup_active"):
+                    if should_alert("data_silence"):
+                        push_alert("📡 预警数据中断", f"时间: {now_str}\n所有数据源均超过{int(silence_minutes)}分钟未收到数据！", call="0")
                 logger.warning("数据中断%d分钟", int(silence_minutes))
                 return
         except Exception:
