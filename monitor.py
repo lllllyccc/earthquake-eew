@@ -39,6 +39,7 @@ ws_status = {
 
 backup_status = {
     "active": False,
+    "source": "",
     "last_check": None,
     "last_event_id": None
 }
@@ -225,6 +226,7 @@ def backup_polling_thread():
             continue
         
         backup_status["active"] = True
+        backup_status["source"] = "USGS"
         backup_status["last_check"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         
         try:
@@ -313,6 +315,7 @@ def p2pquake_websocket_thread():
             
             if not ws_status["connected"]:
                 backup_status["active"] = True
+                backup_status["source"] = "P2P"
                 backup_status["last_check"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             
             while True:
@@ -407,6 +410,7 @@ def api_status():
         "ws_reconnects": ws_status.get("reconnect_count", 0),
         "ws_source": ws_status.get("source", "websocket"),
         "backup_active": backup_status.get("active", False),
+        "backup_source": backup_status.get("source", ""),
         "backup_last_check": backup_status.get("last_check"),
         "cpu": psutil.cpu_percent(),
         "memory": psutil.virtual_memory().percent
@@ -564,7 +568,7 @@ def index():
             <div class="dashboard">
                 <div class="stat-card">
                     <div class="stat-icon {'green' if ws_status['connected'] else ('orange' if backup_status.get('active') else 'red')}">🌐</div>
-                    <div class="stat-value">{'已连接' if ws_status['connected'] else ('备用源' if backup_status.get('active') else '断开')}</div>
+                    <div class="stat-value">{'wolfx.jp' if ws_status['connected'] else (backup_status.get('source', '备用') if backup_status.get('active') else '断开')}</div>
                     <div class="stat-label">数据源状态</div>
                 </div>
                 <div class="stat-card">
