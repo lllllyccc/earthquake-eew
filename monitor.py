@@ -41,8 +41,7 @@ backup_status = {
     "active": False,
     "source": "",
     "last_check": None,
-    "last_event_id": None,
-    "primary_fail_count": 0
+    "last_event_id": None
 }
 
 # ==================== 1. 配置读写逻辑 ====================
@@ -224,15 +223,11 @@ def backup_polling_thread():
         
         if ws_status["connected"]:
             backup_status["active"] = False
-            backup_status["primary_fail_count"] = 0
             continue
         
-        backup_status["primary_fail_count"] = backup_status.get("primary_fail_count", 0) + 1
-        
-        if backup_status["primary_fail_count"] >= 2:
-            backup_status["active"] = True
-            backup_status["source"] = "USGS"
-            backup_status["last_check"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        backup_status["active"] = True
+        backup_status["source"] = "USGS"
+        backup_status["last_check"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         
         try:
             resp = requests.get(USGS_API, timeout=10)
@@ -321,7 +316,7 @@ def p2pquake_websocket_thread():
             logger.info("[P2P] 连接成功")
             backoff = 5
             
-            if not ws_status["connected"] and backup_status.get("primary_fail_count", 0) >= 2:
+            if not ws_status["connected"]:
                 backup_status["active"] = True
                 backup_status["source"] = "P2P"
                 backup_status["last_check"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
