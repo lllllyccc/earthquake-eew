@@ -652,6 +652,27 @@ def index():
             body.classList.toggle('open');
             chevron.classList.toggle('open');
         }}
+        function updateDashboard() {{
+            fetch('/api/status').then(r => r.json()).then(data => {{
+                var cards = document.querySelectorAll('.stat-card');
+                if (cards.length >= 2) {{
+                    var icon = cards[0].querySelector('.stat-icon');
+                    var value = cards[0].querySelector('.stat-value');
+                    if (data.ws_connected) {{
+                        icon.className = 'stat-icon green';
+                        value.textContent = 'wolfx.jp';
+                    }} else if (data.backup_active) {{
+                        icon.className = 'stat-icon orange';
+                        value.textContent = data.backup_source || '备用';
+                    }} else {{
+                        icon.className = 'stat-icon red';
+                        value.textContent = '断开';
+                    }}
+                    cards[1].querySelector('.stat-value').textContent = data.ws_reconnects;
+                }}
+            }}).catch(e => {{}});
+        }}
+        setInterval(updateDashboard, 10000);
         </script>
     </body>
     </html>
