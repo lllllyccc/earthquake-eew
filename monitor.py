@@ -298,6 +298,95 @@ def backup_polling_thread():
 
 threading.Thread(target=backup_polling_thread, daemon=True).start()
 
+# ==================== 备用数据源：P2P 地震情报 WebSocket ====================
+def p2pquake_websocket_thread():
+    P2P_WS_URL = "ws://api.p2pquake.net/v2/ws"
+    
+    while True:
+        ws = None
+        try:
+            logger.info("[P2P] 正在连接: %s", P2P_WS_URL)
+            ws = create_connection(P2P_WS_URL, timeout=30)
+            logger.info("[P2P] 连接成功")
+            
+            while True:
+                result = ws.recv()
+                if not result:
+                    continue
+                
+                data = json.loads(result)
+                
+                if data.get("code") == 551:
+                    eq = data.get("earthquake", {})
+                    hypocenter = eq.get("hypocenter", {})
+                    
+                    eq_lat = hypocenter.get("latitude", 0)
+                    eq_lng = hypocenter.get("longitude", 0)
+                    mag = hypocenter.get("magnitude", 0)
+                    eq_loc = hypocenter.get("name", "日本近海")
+                    max_scale = eq.get("maxScale", 0)
+                    
+                    if eq_lat == 0 and eq_lng == 0:
+                        continue
+                    
+                    logger.info("[P2P] 收到地震: %s M%.1f (%.2f, %.2f)", eq_loc, mag, eq_lat, eq_lng)
+                    
+                    if ws_status["connected"]:
+                        continue
+                    
+                    backup_status["active"] = True
+                    backup_status["last_check"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    
+                    locations_list = load_config()
+                    event_results = []
+                    for loc in locations_list:
+                        distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
+                        local_intensity = 1.5 * mag - 3.5 * math.log10(distance + 1) + 1.0
+                        countdown = int(distance / 4.0)
+                        
+                        min_i = float(loc["MIN_INTENSITY"])
+                        max_i = float(loc["MAX_INTENSITY"])
+                        
+                        in_range = min_i <= local_intensity <= max_i
+                        is_close_quake = distance < 50 and min_i <= local_intensity
+                        triggered = (in_range or is_close_quake) and countdown > 0
+                        
+                        event_results.append({
+                            "strategy": loc["name"],
+                            "distance_km": round(distance, 1),
+                            "local_intensity": round(local_intensity, 1),
+                            "countdown_s": countdown,
+                            "triggered": triggered
+                        })
+                        
+                        if triggered:
+                            logger.info("[P2P] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f", loc["name"], distance, local_intensity)
+                            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc)
+                    
+                    p2p_event = {
+                        "type": "eew",
+                        "api": "p2pquake",
+                        "Location": eq_loc,
+                        "Mag": mag,
+                        "Latitude": eq_lat,
+                        "Longitude": eq_lng
+                    }
+                    log_earthquake_event(p2p_event, event_results)
+                    ws_status["last_event"] = f"{eq_loc} M{mag}"
+                    ws_status["last_data"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    
+        except Exception as e:
+            logger.error("[P2P] 连接异常: %s", e)
+            time.sleep(10)
+        finally:
+            if ws:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+
+threading.Thread(target=p2pquake_websocket_thread, daemon=True).start()
+
 # ==================== 3. 升级版分级控制面板 ====================
 app = FastAPI()
 
