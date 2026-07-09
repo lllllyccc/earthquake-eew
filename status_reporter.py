@@ -21,6 +21,9 @@ logger = logging.getLogger("status_reporter")
 CONFIG_PATH = os.path.expanduser("~/earthquake-eew/config.json")
 SERVER_PORT = int(os.environ.get("EEW_PORT", "8090"))
 CHECK_INTERVAL = 300
+ANOMALY_THRESHOLD_MINUTES = 90
+
+anomaly_start = {}
 
 def load_push_urls():
     urls = []
@@ -77,11 +80,20 @@ def check_and_alert(last_alerts=None):
         last_alerts = {}
     now = datetime.now()
     now_str = now.strftime("%Y-%m-%d %H:%M")
+    now_ts = time.time()
 
-    def should_alert(alert_type, cooldown=300):
+    def track_anomaly(anomaly_type):
+        if anomaly_type not in anomaly_start:
+            anomaly_start[anomaly_type] = now_ts
+        return (now_ts - anomaly_start[anomaly_type]) / 60
+
+    def clear_anomaly(anomaly_type):
+        anomaly_start.pop(anomaly_type, None)
+
+    def should_alert(alert_type, cooldown=5400):
         last = last_alerts.get(alert_type, 0)
-        if time.time() - last > cooldown:
-            last_alerts[alert_type] = time.time()
+        if now_ts - last > cooldown:
+            last_alerts[alert_type] = now_ts
             return True
         return False
 
@@ -93,29 +105,39 @@ def check_and_alert(last_alerts=None):
         time.sleep(10)
         service_ok = check_service_status()
     if not service_ok:
-        if should_alert("service_down"):
-            push_alert("🚨 预警服务异常", f"时间: {now_str}\n地震预警服务未运行，端口8090无响应！")
-        logger.warning("服务未运行")
+        minutes = track_anomaly("service_down")
+        if minutes >= ANOMALY_THRESHOLD_MINUTES and should_alert("service_down"):
+            push_alert("⚠️ 预警服务持续异常", f"时间: {now_str}\n服务已中断{int(minutes)}分钟！", call="0")
+        logger.warning("服务未运行 (%d分钟)", int(minutes))
         return
+    
+    clear_anomaly("service_down")
 
     ws = check_ws_status()
     if ws is None:
         time.sleep(5)
         ws = check_ws_status()
     if ws is None:
-        if should_alert("api_fail"):
-            push_alert("⚠️ 预警服务异常", f"时间: {now_str}\n服务端口正常但无法获取状态API！")
-        logger.warning("状态API无响应")
+        minutes = track_anomaly("api_fail")
+        if minutes >= ANOMALY_THRESHOLD_MINUTES and should_alert("api_fail"):
+            push_alert("⚠️ 状态API持续异常", f"时间: {now_str}\nAPI已中断{int(minutes)}分钟！", call="0")
+        logger.warning("状态API无响应 (%d分钟)", int(minutes))
         return
+    
+    clear_anomaly("api_fail")
 
     if not ws["connected"]:
         if ws.get("backup_active"):
+            clear_anomaly("ws_disconnect")
             logger.info("主源断开，备用源运行中")
         else:
-            if should_alert("ws_disconnect"):
-                push_alert("🔌 WebSocket断开", f"时间: {now_str}\n主源和备用源均不可用！\n错误: {ws.get('error', '未知')}\n重连次数: {ws.get('reconnects', 0)}")
-            logger.warning("WebSocket断开，无备用源")
+            minutes = track_anomaly("ws_disconnect")
+            if minutes >= ANOMALY_THRESHOLD_MINUTES and should_alert("ws_disconnect"):
+                push_alert("⚠️ 数据源持续异常", f"时间: {now_str}\n所有数据源已中断{int(minutes)}分钟！", call="0")
+            logger.warning("WebSocket断开，无备用源 (%d分钟)", int(minutes))
         return
+    
+    clear_anomaly("ws_disconnect")
 
     if ws["last_data"]:
         try:
@@ -123,13 +145,15 @@ def check_and_alert(last_alerts=None):
             silence_minutes = (now - last_data_time).total_seconds() / 60
             if silence_minutes > 10:
                 if not ws.get("backup_active"):
-                    if should_alert("data_silence"):
-                        push_alert("📡 预警数据中断", f"时间: {now_str}\n所有数据源均超过{int(silence_minutes)}分钟未收到数据！", call="0")
+                    minutes = track_anomaly("data_silence")
+                    if minutes >= ANOMALY_THRESHOLD_MINUTES and should_alert("data_silence"):
+                        push_alert("⚠️ 数据持续中断", f"时间: {now_str}\n已{int(minutes)}分钟未收到数据！", call="0")
                 logger.warning("数据中断%d分钟", int(silence_minutes))
                 return
         except Exception:
             pass
-
+    
+    clear_anomaly("data_silence")
     logger.info("状态正常")
 
 if __name__ == "__main__":
