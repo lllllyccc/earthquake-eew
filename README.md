@@ -1,113 +1,114 @@
-#  地震预警系统
+# 🔴 Earthquake Early Warning System
 
-基于多数据源冗余的地震预警系统，通过 Bark 推送实时预警通知到手机。
+A multi-source redundant earthquake early warning system with real-time Bark push notifications.
 
-## 功能特性
+> 地震预警系统 — 基于多数据源冗余，通过 Bark 推送实时预警通知到手机。
 
-- **三重数据源冗余** — 主源 (wolfx.jp) + 备用 (P2P/USGS)，自动切换
-- **多策略预警** — 同一设备可配置多套预警策略（不同烈度范围、不同推送方式）
-- **Web 控制面板** — 日式极简设计，支持仪表盘、地图、日志查看
-- **智能健康检测** — 异常持续 90 分钟才推送告警，避免频繁打扰
-- **自动部署** — GitHub Actions 自动部署到服务器
+## Features / 功能特性
 
-## 架构
+- **Triple Data Source Redundancy** — Primary (wolfx.jp) + Backup (P2P/USGS) with automatic failover
+- **Multi-Strategy Alerts** — Configure multiple alert strategies per device (different intensity ranges, push modes)
+- **Web Control Panel** — Japanese minimalist design with dashboard, map, and log viewer
+- **Smart Health Monitoring** — Alerts only after 90 minutes of continuous anomaly
+- **Auto Deployment** — GitHub Actions auto-deploy to server
+
+> 三重数据源冗余，多策略预警，日式极简 Web 面板，智能健康检测，GitHub Actions 自动部署。
+
+## Architecture / 架构
 
 ```
                     ┌─────────────────────────────────┐
+                    │      Data Sources (Triple)       │
                     │        数据源 (三重冗余)          │
                     ├───────────┬───────────┬─────────┤
                     │ wolfx.jp  │ P2P       │ USGS    │
-                    │ WebSocket │ WebSocket │ 轮询    │
+                    │ WebSocket │ WebSocket │ Polling │
                     └─────┬─────┴─────┬─────┴────┬────┘
                           │           │          │
                           ▼           ▼          ▼
                     ┌─────────────────────────────────┐
                     │     earthquake-eew (FastAPI)     │
-                    │  · 接收/合并多源地震数据          │
-                    │  · 计算预估烈度                   │
-                    │  · Bark 推送预警                  │
-                    │  · Web 控制面板 (端口 8090)       │
+                    │  · Merge multi-source EEW data   │
+                    │  · Calculate estimated intensity │
+                    │  · Push alerts via Bark           │
+                    │  · Web panel (port 8090)          │
                     └───────────────┬─────────────────┘
                                     │
                     ┌───────────────┴─────────────────┐
-                    │     status-reporter (健康检测)    │
-                    │  · 每 5 分钟检测一次              │
-                    │  · 异常持续 90 分钟才告警         │
+                    │    status-reporter (Health)       │
+                    │  · Check every 5 minutes          │
+                    │  · Alert after 90min anomaly      │
                     └─────────────────────────────────┘
 ```
 
-## 快速开始
+## Quick Start / 快速开始
 
-### 环境要求
+### Requirements / 环境要求
 
 - Python 3.10+
-- 一台公网服务器 (Ubuntu/Debian)
+- A public server (Ubuntu/Debian)
 
-### 安装
+### Installation / 安装
 
 ```bash
-# 克隆仓库
 git clone https://github.com/lllllyccc/earthquake-eew.git
 cd earthquake-eew
 
-# 创建虚拟环境
 python3 -m venv venv
 source venv/bin/activate
 
-# 安装依赖
 pip install -r requirements.txt
 
-# 启动服务
 python -m uvicorn monitor:app --host 0.0.0.0 --port 8090
 ```
 
-### 首次配置
+### First Setup / 首次配置
 
-1. 打开 `http://你的服务器IP:8090`
-2. 在控制台页面添加监控策略
-3. 填写 Bark PUSH URL（从 Bark App 获取）
-4. 设置经纬度和烈度范围
+1. Open `http://your-server-ip:8090`
+2. Add monitoring strategies on the dashboard
+3. Fill in Bark PUSH URL (from Bark App)
+4. Set coordinates and intensity range
 
-## Web 面板
+## Web Panel / Web 面板
 
-| 页面 | 说明 |
-|------|------|
-| 🏠 控制台 | 仪表盘实时状态 + 策略管理 |
-| 🗺️ 地图 | Leaflet 地图显示震中和设备位置 |
-| 📋 日志 | 地震事件记录，支持筛选 |
-| 🔌 连接 | WebSocket 连接日志 |
+| Page | Description |
+|------|-------------|
+| 🏠 Dashboard | Real-time status + strategy management / 实时状态 + 策略管理 |
+| 🗺️ Map | Leaflet map with epicenter and device locations / 地图显示震中和设备位置 |
+| 📋 Logs | Earthquake event records with filters / 地震事件记录，支持筛选 |
+| 🔌 Connection | WebSocket connection logs / WebSocket 连接日志 |
 
-## 技术栈
+## Tech Stack / 技术栈
 
-- **后端**: Python / FastAPI / WebSocket
-- **前端**: 原生 HTML/CSS/JS
-- **地图**: Leaflet + 高德瓦片
-- **推送**: Bark (iOS)
-- **部署**: GitHub Actions + systemd
+- **Backend**: Python / FastAPI / WebSocket
+- **Frontend**: Vanilla HTML/CSS/JS (Japanese minimalist design / 日式极简设计)
+- **Map**: Leaflet + Gaode tiles / 高德瓦片
+- **Push**: Bark (iOS)
+- **Deploy**: GitHub Actions + systemd
 
-## 数据源
+## Data Sources / 数据源
 
-| 数据源 | 类型 | 说明 |
-|--------|------|------|
-| [wolfx.jp](https://api.wolfx.jp) | WebSocket | 主源，中国 EEW 实时数据 |
-| [P2P 地震情报](https://api.p2pquake.net) | WebSocket | 备用，日本气象厅数据 |
-| [USGS](https://earthquake.usgs.gov) | 轮询 | 备用，全球显著地震 |
+| Source | Type | Description |
+|--------|------|-------------|
+| [wolfx.jp](https://api.wolfx.jp) | WebSocket | Primary, China EEW real-time data / 主源，中国 EEW 实时数据 |
+| [P2P Earthquake](https://api.p2pquake.net) | WebSocket | Backup, JMA Japan data / 备用，日本气象厅数据 |
+| [USGS](https://earthquake.usgs.gov) | Polling | Backup, global significant earthquakes / 备用，全球显著地震 |
 
-## 项目结构
+## Project Structure / 项目结构
 
 ```
 earthquake-eew/
-├── monitor.py              # 主程序
-├── status_reporter.py      # 健康检测
-├── requirements.txt        # Python 依赖
+├── monitor.py              # Main program / 主程序
+├── status_reporter.py      # Health monitor / 健康检测
+├── requirements.txt        # Python dependencies
 ├── deploy/
-│   ├── start.sh            # 启动脚本
+│   ├── start.sh            # Startup script / 启动脚本
 │   ├── earthquake-eew.service
 │   └── status-reporter.service
 └── .github/workflows/
-    └── deploy.yml          # 自动部署
+    └── deploy.yml          # Auto deployment / 自动部署
 ```
 
-## 许可
+## License / 许可
 
 MIT License
