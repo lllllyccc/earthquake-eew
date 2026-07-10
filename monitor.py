@@ -307,8 +307,8 @@ threading.Thread(target=backup_polling_thread, daemon=True).start()
 # ==================== 备用数据源：P2P 地震情报 WebSocket ====================
 def p2pquake_websocket_thread():
     P2P_WS_URL = "wss://api.p2pquake.net/v2/ws"
-    backoff = 5
-    max_backoff = 60
+    backoff = 10
+    max_backoff = 300
     
     while True:
         ws = None
@@ -316,7 +316,7 @@ def p2pquake_websocket_thread():
             logger.info("[P2P] 正在连接: %s", P2P_WS_URL)
             ws = create_connection(P2P_WS_URL, timeout=30)
             logger.info("[P2P] 连接成功")
-            backoff = 5
+            backoff = 10
             
             if not ws_status["connected"]:
                 backup_status["active"] = True
@@ -391,7 +391,8 @@ def p2pquake_websocket_thread():
                     ws_status["last_data"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     
         except Exception as e:
-            backup_status["active"] = False
+            if backup_status.get("active") and backup_status.get("source") == "P2P":
+                backup_status["active"] = False
             logger.error("[P2P] 连接异常: %s", e)
             time.sleep(backoff)
             backoff = min(backoff * 2, max_backoff)
