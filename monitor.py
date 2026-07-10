@@ -141,8 +141,7 @@ def earthquake_monitor_thread():
             logger.info("正在连接 WebSocket: %s", ws_url)
             log_ws_event("INFO", f"正在连接 {ws_url}")
             ws_status["error"] = None
-            header = {"User-Agent": "Mozilla/5.0", "Accept-Language": "zh-CN,zh;q=0.9"}
-            ws = create_connection(ws_url, timeout=30, origin="https://api.wolfx.jp", header=header)
+            ws = create_connection(ws_url, timeout=30)
             ws_status["connected"] = True
             ws_status["last_connect"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             ws_status["reconnect_count"] += 1
