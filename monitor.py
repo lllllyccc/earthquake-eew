@@ -498,64 +498,64 @@ def index():
         <title>地震预警控制台</title>
         <style>
             * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f8fafc; color: #1e293b; min-height: 100vh; }}
+            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; background: #faf8f5; color: #2d2a26; min-height: 100vh; }}
             
-            nav {{ background: white; border-bottom: 1px solid #e2e8f0; padding: 0 20px; position: sticky; top: 0; z-index: 100; }}
+            nav {{ background: #faf8f5; border-bottom: 1px solid #e8e0d8; padding: 0 20px; position: sticky; top: 0; z-index: 100; }}
             .nav-inner {{ max-width: 800px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 56px; }}
-            .nav-brand {{ font-size: 18px; font-weight: 700; color: #e53e3e; display: flex; align-items: center; gap: 8px; }}
+            .nav-brand {{ font-size: 18px; font-weight: 600; color: #c53030; display: flex; align-items: center; gap: 8px; letter-spacing: 1px; }}
             .nav-links {{ display: flex; gap: 4px; }}
-            .nav-link {{ padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500; color: #64748b; transition: all 0.15s; }}
-            .nav-link:hover {{ background: #f1f5f9; color: #1e293b; }}
-            .nav-link.active {{ background: #e53e3e; color: white; }}
+            .nav-link {{ padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500; color: #8a7e74; transition: all 0.2s; }}
+            .nav-link:hover {{ background: #f0ebe4; color: #2d2a26; }}
+            .nav-link.active {{ background: #c53030; color: white; }}
             
             .main {{ max-width: 800px; margin: 0 auto; padding: 24px 20px; }}
             
             .dashboard {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 24px; }}
-            .stat-card {{ background: white; border-radius: 12px; padding: 16px; border: 1px solid #e2e8f0; }}
+            .stat-card {{ background: white; border-radius: 12px; padding: 16px; border: 1px solid #e8e0d8; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }}
             .stat-icon {{ width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 18px; margin-bottom: 10px; }}
-            .stat-icon.green {{ background: #dcfce7; }}
-            .stat-icon.blue {{ background: #dbeafe; }}
-            .stat-icon.orange {{ background: #fed7aa; }}
-            .stat-icon.red {{ background: #fecaca; }}
-            .stat-value {{ font-size: 20px; font-weight: 700; color: #1e293b; margin-bottom: 2px; }}
-            .stat-label {{ font-size: 12px; color: #94a3b8; }}
+            .stat-icon.green {{ background: #e8f0e4; }}
+            .stat-icon.blue {{ background: #e4eae8; }}
+            .stat-icon.orange {{ background: #f0e4d0; }}
+            .stat-icon.red {{ background: #f0e0e0; }}
+            .stat-value {{ font-size: 20px; font-weight: 600; color: #2d2a26; margin-bottom: 2px; }}
+            .stat-label {{ font-size: 12px; color: #a89e94; }}
             
             .section {{ margin-bottom: 24px; }}
             .section-header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }}
-            .section-title {{ font-size: 16px; font-weight: 600; color: #1e293b; }}
+            .section-title {{ font-size: 16px; font-weight: 600; color: #2d2a26; }}
             
-            .strategy-card {{ background: white; border: 1px solid #e2e8f0; border-radius: 12px; margin-bottom: 12px; overflow: hidden; }}
-            .strategy-header {{ padding: 16px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; transition: background 0.15s; }}
-            .strategy-header:hover {{ background: #f8fafc; }}
-            .strategy-name {{ font-weight: 600; font-size: 15px; color: #1e293b; }}
-            .strategy-meta {{ font-size: 13px; color: #94a3b8; margin-top: 4px; }}
+            .strategy-card {{ background: white; border: 1px solid #e8e0d8; border-radius: 12px; margin-bottom: 12px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }}
+            .strategy-header {{ padding: 16px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; transition: background 0.2s; }}
+            .strategy-header:hover {{ background: #faf8f5; }}
+            .strategy-name {{ font-weight: 600; font-size: 15px; color: #2d2a26; }}
+            .strategy-meta {{ font-size: 13px; color: #a89e94; margin-top: 4px; }}
             .strategy-actions {{ display: flex; gap: 8px; }}
             .strategy-actions a {{ padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: 500; text-decoration: none; }}
-            .btn-test {{ background: #fef3c7; color: #92400e; }}
-            .btn-del {{ background: #fee2e2; color: #991b1b; }}
-            .strategy-body {{ padding: 0 16px 16px; display: none; border-top: 1px solid #f1f5f9; }}
+            .btn-test {{ background: #f5efe6; color: #8b6914; }}
+            .btn-del {{ background: #f5e6e6; color: #991b1b; }}
+            .strategy-body {{ padding: 0 16px 16px; display: none; border-top: 1px solid #f0ebe4; }}
             .strategy-body.open {{ display: block; padding-top: 16px; }}
             .strategy-body form {{ display: flex; flex-direction: column; gap: 12px; }}
             .form-row {{ display: flex; gap: 12px; }}
             .form-row > div {{ flex: 1; }}
-            .form-group label {{ display: block; font-size: 12px; font-weight: 500; color: #64748b; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px; }}
-            .form-group input, .form-group select {{ width: 100%; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 14px; transition: border-color 0.15s; }}
-            .form-group input:focus, .form-group select:focus {{ outline: none; border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59,130,246,0.1); }}
-            .btn-save {{ padding: 10px 20px; background: #3b82f6; color: white; border: none; border-radius: 8px; font-size: 14px; font-weight: 500; cursor: pointer; transition: background 0.15s; }}
-            .btn-save:hover {{ background: #2563eb; }}
+            .form-group label {{ display: block; font-size: 12px; font-weight: 500; color: #8a7e74; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px; }}
+            .form-group input, .form-group select {{ width: 100%; padding: 10px 12px; border: 1px solid #e8e0d8; border-radius: 8px; font-size: 14px; transition: border-color 0.2s; background: white; }}
+            .form-group input:focus, .form-group select:focus {{ outline: none; border-color: #6b8e6b; box-shadow: 0 0 0 3px rgba(107,142,107,0.1); }}
+            .btn-save {{ padding: 10px 20px; background: #6b8e6b; color: white; border: none; border-radius: 8px; font-size: 14px; font-weight: 500; cursor: pointer; transition: background 0.2s; }}
+            .btn-save:hover {{ background: #5a7d5a; }}
             
-            .add-card {{ background: white; border: 2px dashed #cbd5e0; border-radius: 12px; padding: 20px; text-align: center; cursor: pointer; transition: all 0.15s; }}
-            .add-card:hover {{ border-color: #3b82f6; background: #f8fafc; }}
-            .add-card-text {{ color: #64748b; font-size: 14px; }}
-            .add-form {{ display: none; background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; }}
+            .add-card {{ background: white; border: 2px dashed #d4ccc4; border-radius: 12px; padding: 20px; text-align: center; cursor: pointer; transition: all 0.2s; }}
+            .add-card:hover {{ border-color: #6b8e6b; background: #faf8f5; }}
+            .add-card-text {{ color: #8a7e74; font-size: 14px; }}
+            .add-form {{ display: none; background: white; border: 1px solid #e8e0d8; border-radius: 12px; padding: 20px; }}
             .add-form.open {{ display: block; }}
             
             .badge {{ display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 500; }}
-            .badge-green {{ background: #dcfce7; color: #166534; }}
-            .badge-red {{ background: #fee2e2; color: #991b1b; }}
-            .badge-gray {{ background: #f1f5f9; color: #64748b; }}
+            .badge-green {{ background: #e8f0e4; color: #3d5c3d; }}
+            .badge-red {{ background: #f5e6e6; color: #991b1b; }}
+            .badge-gray {{ background: #f0ebe4; color: #8a7e74; }}
             
-            .chevron {{ transition: transform 0.2s; font-size: 12px; color: #94a3b8; }}
+            .chevron {{ transition: transform 0.2s; font-size: 12px; color: #a89e94; }}
             .chevron.open {{ transform: rotate(180deg); }}
         </style>
     </head>
@@ -857,43 +857,43 @@ def view_logs(min_mag: float = 0, triggered_only: int = 0):
     <title>预警日志 - 地震预警</title>
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f8fafc; color: #1e293b; min-height: 100vh; }}
-        nav {{ background: white; border-bottom: 1px solid #e2e8f0; padding: 0 20px; position: sticky; top: 0; z-index: 100; }}
+        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; background: #faf8f5; color: #2d2a26; min-height: 100vh; }}
+        nav {{ background: #faf8f5; border-bottom: 1px solid #e8e0d8; padding: 0 20px; position: sticky; top: 0; z-index: 100; }}
         .nav-inner {{ max-width: 800px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 56px; }}
-        .nav-brand {{ font-size: 18px; font-weight: 700; color: #e53e3e; display: flex; align-items: center; gap: 8px; }}
+        .nav-brand {{ font-size: 18px; font-weight: 600; color: #c53030; display: flex; align-items: center; gap: 8px; letter-spacing: 1px; }}
         .nav-links {{ display: flex; gap: 4px; }}
-        .nav-link {{ padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500; color: #64748b; transition: all 0.15s; }}
-        .nav-link:hover {{ background: #f1f5f9; color: #1e293b; }}
-        .nav-link.active {{ background: #e53e3e; color: white; }}
+        .nav-link {{ padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500; color: #8a7e74; transition: all 0.2s; }}
+        .nav-link:hover {{ background: #f0ebe4; color: #2d2a26; }}
+        .nav-link.active {{ background: #c53030; color: white; }}
         .main {{ max-width: 800px; margin: 0 auto; padding: 24px 20px; }}
         .section-header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }}
-        .section-title {{ font-size: 16px; font-weight: 600; color: #1e293b; }}
-        .filter-bar {{ display: flex; gap: 12px; align-items: center; background: white; padding: 12px 16px; border-radius: 12px; border: 1px solid #e2e8f0; margin-bottom: 16px; flex-wrap: wrap; }}
-        .filter-bar label {{ font-size: 13px; color: #64748b; }}
-        .filter-bar input, .filter-bar select {{ padding: 8px 12px; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 14px; }}
-        .filter-bar input:focus, .filter-bar select:focus {{ outline: none; border-color: #3b82f6; }}
+        .section-title {{ font-size: 16px; font-weight: 600; color: #2d2a26; }}
+        .filter-bar {{ display: flex; gap: 12px; align-items: center; background: white; padding: 12px 16px; border-radius: 12px; border: 1px solid #e8e0d8; margin-bottom: 16px; flex-wrap: wrap; }}
+        .filter-bar label {{ font-size: 13px; color: #8a7e74; }}
+        .filter-bar input, .filter-bar select {{ padding: 8px 12px; border: 1px solid #e8e0d8; border-radius: 8px; font-size: 14px; background: white; }}
+        .filter-bar input:focus, .filter-bar select:focus {{ outline: none; border-color: #6b8e6b; }}
         .btn {{ padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 500; text-decoration: none; cursor: pointer; border: none; }}
-        .btn-primary {{ background: #3b82f6; color: white; }}
-        .btn-primary:hover {{ background: #2563eb; }}
-        .btn-ghost {{ background: #f1f5f9; color: #64748b; }}
-        .btn-ghost:hover {{ background: #e2e8f0; }}
-        .event-card {{ background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 12px; transition: box-shadow 0.15s; }}
+        .btn-primary {{ background: #6b8e6b; color: white; }}
+        .btn-primary:hover {{ background: #5a7d5a; }}
+        .btn-ghost {{ background: #f0ebe4; color: #8a7e74; }}
+        .btn-ghost:hover {{ background: #e8e0d8; }}
+        .event-card {{ background: white; border: 1px solid #e8e0d8; border-radius: 12px; padding: 16px; margin-bottom: 12px; transition: box-shadow 0.2s; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }}
         .event-card:hover {{ box-shadow: 0 2px 8px rgba(0,0,0,0.06); }}
-        .card-triggered {{ border-left: 4px solid #e53e3e; }}
-        .card-normal {{ border-left: 4px solid #e2e8f0; }}
+        .card-triggered {{ border-left: 4px solid #c53030; }}
+        .card-normal {{ border-left: 4px solid #e8e0d8; }}
         .event-header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }}
-        .event-loc {{ font-size: 15px; font-weight: 600; color: #1e293b; margin-left: 10px; }}
-        .event-time {{ color: #94a3b8; font-size: 13px; }}
-        .event-meta {{ color: #94a3b8; font-size: 12px; margin-bottom: 12px; }}
-        .mag-major {{ background: #e53e3e; color: white; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 13px; }}
-        .mag-moderate {{ background: #f59e0b; color: white; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 13px; }}
-        .mag-minor {{ background: #94a3b8; color: white; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 13px; }}
-        .results-box {{ background: #f8fafc; border-radius: 8px; padding: 12px; }}
-        .result-row {{ display: flex; gap: 16px; padding: 8px 0; border-bottom: 1px solid #e2e8f0; font-size: 13px; flex-wrap: wrap; align-items: center; }}
+        .event-loc {{ font-size: 15px; font-weight: 600; color: #2d2a26; margin-left: 10px; }}
+        .event-time {{ color: #a89e94; font-size: 13px; }}
+        .event-meta {{ color: #a89e94; font-size: 12px; margin-bottom: 12px; }}
+        .mag-major {{ background: #c53030; color: white; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 13px; }}
+        .mag-moderate {{ background: #c49a3c; color: white; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 13px; }}
+        .mag-minor {{ background: #a89e94; color: white; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 13px; }}
+        .results-box {{ background: #faf8f5; border-radius: 8px; padding: 12px; }}
+        .result-row {{ display: flex; gap: 16px; padding: 8px 0; border-bottom: 1px solid #e8e0d8; font-size: 13px; flex-wrap: wrap; align-items: center; }}
         .result-row:last-child {{ border-bottom: none; }}
-        .result-name {{ font-weight: 600; color: #3b82f6; min-width: 120px; }}
+        .result-name {{ font-weight: 600; color: #6b8e6b; min-width: 120px; }}
         .result-status {{ font-size: 12px; }}
-        .empty {{ text-align: center; color: #94a3b8; padding: 60px 20px; font-size: 14px; }}
+        .empty {{ text-align: center; color: #a89e94; padding: 60px 20px; font-size: 14px; }}
     </style>
 </head>
 <body>
@@ -977,32 +977,32 @@ def view_ws_logs(level: str = "all"):
     <title>连接日志 - 地震预警</title>
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f8fafc; color: #1e293b; min-height: 100vh; }}
-        nav {{ background: white; border-bottom: 1px solid #e2e8f0; padding: 0 20px; position: sticky; top: 0; z-index: 100; }}
+        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; background: #faf8f5; color: #2d2a26; min-height: 100vh; }}
+        nav {{ background: #faf8f5; border-bottom: 1px solid #e8e0d8; padding: 0 20px; position: sticky; top: 0; z-index: 100; }}
         .nav-inner {{ max-width: 800px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 56px; }}
-        .nav-brand {{ font-size: 18px; font-weight: 700; color: #e53e3e; display: flex; align-items: center; gap: 8px; }}
+        .nav-brand {{ font-size: 18px; font-weight: 600; color: #c53030; display: flex; align-items: center; gap: 8px; letter-spacing: 1px; }}
         .nav-links {{ display: flex; gap: 4px; }}
-        .nav-link {{ padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500; color: #64748b; transition: all 0.15s; }}
-        .nav-link:hover {{ background: #f1f5f9; color: #1e293b; }}
-        .nav-link.active {{ background: #e53e3e; color: white; }}
+        .nav-link {{ padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500; color: #8a7e74; transition: all 0.2s; }}
+        .nav-link:hover {{ background: #f0ebe4; color: #2d2a26; }}
+        .nav-link.active {{ background: #c53030; color: white; }}
         .main {{ max-width: 800px; margin: 0 auto; padding: 24px 20px; }}
         .section-header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }}
-        .section-title {{ font-size: 16px; font-weight: 600; color: #1e293b; }}
-        .filter-bar {{ display: flex; gap: 12px; align-items: center; background: white; padding: 12px 16px; border-radius: 12px; border: 1px solid #e2e8f0; margin-bottom: 16px; flex-wrap: wrap; }}
-        .filter-bar label {{ font-size: 13px; color: #64748b; }}
-        .filter-bar select {{ padding: 8px 12px; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 14px; }}
-        .filter-bar select:focus {{ outline: none; border-color: #3b82f6; }}
+        .section-title {{ font-size: 16px; font-weight: 600; color: #2d2a26; }}
+        .filter-bar {{ display: flex; gap: 12px; align-items: center; background: white; padding: 12px 16px; border-radius: 12px; border: 1px solid #e8e0d8; margin-bottom: 16px; flex-wrap: wrap; }}
+        .filter-bar label {{ font-size: 13px; color: #8a7e74; }}
+        .filter-bar select {{ padding: 8px 12px; border: 1px solid #e8e0d8; border-radius: 8px; font-size: 14px; background: white; }}
+        .filter-bar select:focus {{ outline: none; border-color: #6b8e6b; }}
         .btn {{ padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 500; text-decoration: none; cursor: pointer; border: none; }}
-        .btn-primary {{ background: #3b82f6; color: white; }}
-        .btn-primary:hover {{ background: #2563eb; }}
-        .btn-ghost {{ background: #f1f5f9; color: #64748b; }}
-        .btn-ghost:hover {{ background: #e2e8f0; }}
-        .log-box {{ background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; max-height: 75vh; overflow-y: auto; }}
-        .log-line {{ font-family: 'SF Mono', Monaco, monospace; font-size: 13px; padding: 6px 0; border-bottom: 1px solid #f1f5f9; }}
-        .log-info {{ color: #3b82f6; }}
-        .log-warn {{ color: #f59e0b; }}
-        .log-error {{ color: #e53e3e; }}
-        .empty {{ text-align: center; color: #94a3b8; padding: 60px 20px; font-size: 14px; }}
+        .btn-primary {{ background: #6b8e6b; color: white; }}
+        .btn-primary:hover {{ background: #5a7d5a; }}
+        .btn-ghost {{ background: #f0ebe4; color: #8a7e74; }}
+        .btn-ghost:hover {{ background: #e8e0d8; }}
+        .log-box {{ background: white; border: 1px solid #e8e0d8; border-radius: 12px; padding: 16px; max-height: 75vh; overflow-y: auto; }}
+        .log-line {{ font-family: 'SF Mono', Monaco, monospace; font-size: 13px; padding: 6px 0; border-bottom: 1px solid #f0ebe4; }}
+        .log-info {{ color: #6b8e6b; }}
+        .log-warn {{ color: #c49a3c; }}
+        .log-error {{ color: #c53030; }}
+        .empty {{ text-align: center; color: #a89e94; padding: 60px 20px; font-size: 14px; }}
     </style>
 </head>
 <body>
@@ -1077,19 +1077,19 @@ def view_map():
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
-        nav { background: white; border-bottom: 1px solid #e2e8f0; padding: 0 20px; position: fixed; top: 0; left: 0; right: 0; z-index: 1000; height: 56px; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; }
+        nav { background: #faf8f5; border-bottom: 1px solid #e8e0d8; padding: 0 20px; position: fixed; top: 0; left: 0; right: 0; z-index: 1000; height: 56px; }
         .nav-inner { max-width: 100%; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 56px; }
-        .nav-brand { font-size: 18px; font-weight: 700; color: #e53e3e; display: flex; align-items: center; gap: 8px; }
+        .nav-brand { font-size: 18px; font-weight: 600; color: #c53030; display: flex; align-items: center; gap: 8px; letter-spacing: 1px; }
         .nav-links { display: flex; gap: 4px; }
-        .nav-link { padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500; color: #64748b; transition: all 0.15s; }
-        .nav-link:hover { background: #f1f5f9; color: #1e293b; }
-        .nav-link.active { background: #e53e3e; color: white; }
+        .nav-link { padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500; color: #8a7e74; transition: all 0.2s; }
+        .nav-link:hover { background: #f0ebe4; color: #2d2a26; }
+        .nav-link.active { background: #c53030; color: white; }
         #map { width: 100%; height: calc(100vh - 56px); margin-top: 56px; }
-        .legend { position: fixed; bottom: 20px; left: 20px; z-index: 1000; background: white; padding: 14px 18px; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,0.1); border: 1px solid #e2e8f0; }
-        .legend-title { font-size: 13px; font-weight: 600; color: #1e293b; margin-bottom: 8px; }
-        .legend-item { display: flex; align-items: center; gap: 10px; margin: 6px 0; font-size: 12px; color: #64748b; }
-        .legend-dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid white; box-shadow: 0 1px 3px rgba(0,0,0,0.2); }
+        .legend { position: fixed; bottom: 20px; left: 20px; z-index: 1000; background: #faf8f5; padding: 14px 18px; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,0.08); border: 1px solid #e8e0d8; }
+        .legend-title { font-size: 13px; font-weight: 600; color: #2d2a26; margin-bottom: 8px; }
+        .legend-item { display: flex; align-items: center; gap: 10px; margin: 6px 0; font-size: 12px; color: #8a7e74; }
+        .legend-dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid white; box-shadow: 0 1px 3px rgba(0,0,0,0.15); }
         .legend-tri { width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 12px solid; }
     </style>
 </head>
