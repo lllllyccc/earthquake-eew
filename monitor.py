@@ -80,12 +80,33 @@ def save_config(config_data):
             logger.error("保存配置文件失败: %s", e)
 
 # ==================== 2. 核心计算与烈度区间判定 ====================
+P_WAVE_SPEED = 6.0
+S_WAVE_SPEED = 3.5
+
 def calculate_distance(lat1, lng1, lat2, lng2):
     rad_lat1, rad_lng1, rad_lat2, rad_lng2 = map(math.radians, [lat1, lng1, lat2, lng2])
     d_lat = rad_lat2 - rad_lat1
     d_lng = rad_lng2 - rad_lng1
     a = math.sin(d_lat/2)**2 + math.cos(rad_lat1) * math.cos(rad_lat2) * math.sin(d_lng/2)**2
     return 2 * math.asin(math.sqrt(a)) * 6371
+
+def calculate_intensity(mag, distance, depth=0):
+    hypocentral_dist = math.sqrt(distance**2 + depth**2)
+    if mag < 4.8:
+        a, b, c, d = 2.5, 3.8, 12.0, -1.2
+    elif mag < 5.2:
+        a, b, c, d = 2.5, 3.8, 12.0, -1.2
+    elif mag < 5.8:
+        a, b, c, d = 2.5, 3.6, 10.0, -1.3
+    elif mag < 6.2:
+        a, b, c, d = 2.5, 3.6, 10.0, -1.3
+    elif mag < 6.8:
+        a, b, c, d = 2.3, 3.7, 10.0, -1.0
+    elif mag < 7.2:
+        a, b, c, d = 2.3, 3.7, 10.0, -1.0
+    else:
+        a, b, c, d = 2.0, 3.8, 10.0, -0.8
+    return a * mag - b * math.log10(hypocentral_dist + c) + d
 
 def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, is_test=False):
     title = f"🚨地震预警({'测试' if is_test else loc_cfg['name']})"
@@ -132,8 +153,8 @@ def log_ws_event(level, message):
 
 def earthquake_monitor_thread():
     ws_url = "wss://ws-api.wolfx.jp/all_eew"
-    backoff = 5
-    max_backoff = 120
+    backoff = 1
+    max_backoff = 30
     while True:
         ws = None
         try:
@@ -152,9 +173,13 @@ def earthquake_monitor_thread():
                 if not result:
                     continue
                 if "heartbeat" in result:
+                    try:
+                        ws.send("ping")
+                    except Exception:
+                        pass
                     continue
-                if backoff > 5:
-                    backoff = 5
+                if backoff > 1:
+                    backoff = 1
                     log_ws_event("INFO", "收到数据，退避重置")
                 ws_status["last_data"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 event_data = json.loads(result)
@@ -167,13 +192,14 @@ def earthquake_monitor_thread():
                     eq_lng = float(event_data.get("Longitude", 0))
                     mag = float(event_data.get("Mag", 0))
                     eq_loc = event_data.get("Location", "未知")
-                    logger.info("收到EEW [%s]: %s %.1f级 (%.2f, %.2f)", api_source, eq_loc, mag, eq_lat, eq_lng)
+                    depth = float(event_data.get("Depth", 0))
+                    logger.info("收到EEW [%s]: %s %.1f级 (%.2f, %.2f) 深度%skm", api_source, eq_loc, mag, eq_lat, eq_lng, depth)
                     
                     event_results = []
                     for loc in locations_list:
                         distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
-                        local_intensity = 1.5 * mag - 3.5 * math.log10(distance + 1) + 1.0
-                        countdown = int(distance / 4.0)
+                        local_intensity = calculate_intensity(mag, distance, depth)
+                        countdown = int(distance / S_WAVE_SPEED)
                         
                         min_i = float(loc["MIN_INTENSITY"])
                         max_i = float(loc["MAX_INTENSITY"])
@@ -265,8 +291,8 @@ def backup_polling_thread():
                 event_results = []
                 for loc in locations_list:
                     distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
-                    local_intensity = 1.5 * mag - 3.5 * math.log10(distance + 1) + 1.0
-                    countdown = int(distance / 4.0)
+                    local_intensity = calculate_intensity(mag, distance)
+                    countdown = int(distance / S_WAVE_SPEED)
                     
                     min_i = float(loc["MIN_INTENSITY"])
                     max_i = float(loc["MAX_INTENSITY"])
@@ -356,8 +382,8 @@ def p2pquake_websocket_thread():
                     event_results = []
                     for loc in locations_list:
                         distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
-                        local_intensity = 1.5 * mag - 3.5 * math.log10(distance + 1) + 1.0
-                        countdown = int(distance / 4.0)
+                        local_intensity = calculate_intensity(mag, distance)
+                        countdown = int(distance / S_WAVE_SPEED)
                         
                         min_i = float(loc["MIN_INTENSITY"])
                         max_i = float(loc["MAX_INTENSITY"])
