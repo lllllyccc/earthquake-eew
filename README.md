@@ -1,4 +1,4 @@
-# 🔴 地震预警系统
+#  地震预警系统
 
 基于多数据源冗余的地震预警系统，通过 Bark 推送实时预警通知到手机。
 
@@ -80,7 +80,7 @@ python -m uvicorn monitor:app --host 0.0.0.0 --port 8090
 ## 技术栈
 
 - **后端**: Python / FastAPI / WebSocket
-- **前端**: 原生 HTML/CSS/JS（日式极简设计）
+- **前端**: 原生 HTML/CSS/JS
 - **地图**: Leaflet + 高德瓦片
 - **推送**: Bark (iOS)
 - **部署**: GitHub Actions + systemd
