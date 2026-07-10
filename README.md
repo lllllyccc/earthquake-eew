@@ -1,4 +1,4 @@
-# 🔴 Earthquake Early Warning System
+#  Earthquake Early Warning System
 
 A multi-source redundant earthquake early warning system with real-time Bark push notifications.
 
@@ -76,7 +76,7 @@ python -m uvicorn monitor:app --host 0.0.0.0 --port 8090
 ## Tech Stack
 
 - **Backend**: Python / FastAPI / WebSocket
-- **Frontend**: Vanilla HTML/CSS/JS (Japanese minimalist design)
+- **Frontend**: Vanilla HTML/CSS/JS
 - **Map**: Leaflet + Gaode tiles
 - **Push**: Bark (iOS)
 - **Deploy**: GitHub Actions + systemd
