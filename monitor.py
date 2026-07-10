@@ -498,20 +498,22 @@ def index():
         <title>地震预警控制台</title>
         <style>
             * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; background: #faf8f5; color: #2d2a26; min-height: 100vh; line-height: 1.6; }}
+            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; background: #faf8f5; color: #2d2a26; min-height: 100vh; line-height: 1.6; animation: fadeIn 0.6s ease-out; }}
+            @keyframes fadeIn {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
             
             nav {{ background: #faf8f5; box-shadow: 0 1px 2px rgba(0,0,0,0.04); padding: 0 24px; position: sticky; top: 0; z-index: 100; }}
             .nav-inner {{ max-width: 800px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 64px; }}
             .nav-brand {{ font-size: 18px; font-weight: 400; color: #c53030; display: flex; align-items: center; gap: 10px; letter-spacing: 2px; }}
             .nav-links {{ display: flex; gap: 10px; }}
-            .nav-link {{ padding: 8px 18px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 400; color: #8a7e74; transition: all 0.2s; }}
-            .nav-link:hover {{ background: #f0ebe4; color: #2d2a26; }}
+            .nav-link {{ padding: 8px 18px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 400; color: #8a7e74; transition: all 0.4s ease-out; }}
+            .nav-link:hover {{ background: #f5f0ea; color: #2d2a26; }}
             .nav-link.active {{ background: #c53030; color: white; font-weight: 500; }}
             
             .main {{ max-width: 800px; margin: 0 auto; padding: 32px 24px; }}
             
             .dashboard {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 32px; }}
-            .stat-card {{ background: white; border-radius: 12px; padding: 24px; border: 1px solid #e8e0d8; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }}
+            .stat-card {{ background: white; border-radius: 12px; padding: 24px; border: 1px solid #e8e0d8; box-shadow: 0 1px 3px rgba(0,0,0,0.04); transition: box-shadow 0.4s ease-out; }}
+            .stat-card:hover {{ box-shadow: 0 2px 8px rgba(0,0,0,0.06); }}
             .stat-icon {{ width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 18px; margin-bottom: 12px; }}
             .stat-icon.green {{ background: #e8f0e4; }}
             .stat-icon.blue {{ background: #e4eae8; }}
@@ -524,38 +526,41 @@ def index():
             .section-header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }}
             .section-title {{ font-size: 16px; font-weight: 500; color: #2d2a26; }}
             
-            .strategy-card {{ background: white; border: 1px solid #e8e0d8; border-radius: 12px; margin-bottom: 16px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }}
-            .strategy-header {{ padding: 24px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; transition: background 0.2s; }}
+            .strategy-card {{ background: white; border: 1px solid #e8e0d8; border-radius: 12px; margin-bottom: 16px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.04); transition: box-shadow 0.4s ease-out; }}
+            .strategy-card:hover {{ box-shadow: 0 2px 8px rgba(0,0,0,0.06); }}
+            .strategy-header {{ padding: 24px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; transition: background 0.4s ease-out; }}
             .strategy-header:hover {{ background: #faf8f5; }}
             .strategy-name {{ font-weight: 500; font-size: 14px; color: #2d2a26; }}
             .strategy-meta {{ font-size: 13px; color: #a89e94; margin-top: 6px; }}
             .strategy-actions {{ display: flex; gap: 10px; }}
-            .strategy-actions a {{ padding: 6px 14px; border-radius: 6px; font-size: 12px; font-weight: 500; text-decoration: none; }}
+            .strategy-actions a {{ padding: 6px 14px; border-radius: 6px; font-size: 12px; font-weight: 500; text-decoration: none; transition: all 0.4s ease-out; }}
             .btn-test {{ background: #f5efe6; color: #8b6914; }}
+            .btn-test:hover {{ background: #ece3d4; }}
             .btn-del {{ background: #f5e6e6; color: #991b1b; }}
-            .strategy-body {{ padding: 0 24px 24px; display: none; border-top: 1px solid #f0ebe4; }}
-            .strategy-body.open {{ display: block; padding-top: 20px; }}
+            .btn-del:hover {{ background: #ecd5d5; }}
+            .strategy-body {{ max-height: 0; opacity: 0; overflow: hidden; padding: 0 24px; border-top: 1px solid #f0ebe4; transition: max-height 0.5s ease-out, opacity 0.4s ease-out, padding 0.4s ease-out; }}
+            .strategy-body.open {{ max-height: 600px; opacity: 1; padding: 20px 24px 24px; }}
             .strategy-body form {{ display: flex; flex-direction: column; gap: 16px; }}
             .form-row {{ display: flex; gap: 16px; }}
             .form-row > div {{ flex: 1; }}
             .form-group label {{ display: block; font-size: 13px; font-weight: 500; color: #8a7e74; margin-bottom: 8px; }}
-            .form-group input, .form-group select {{ width: 100%; padding: 12px 16px; border: 1px solid #e8e0d8; border-radius: 8px; font-size: 14px; transition: border-color 0.2s; background: white; }}
+            .form-group input, .form-group select {{ width: 100%; padding: 12px 16px; border: 1px solid #e8e0d8; border-radius: 8px; font-size: 14px; transition: border-color 0.4s ease-out, box-shadow 0.4s ease-out; background: white; }}
             .form-group input:focus, .form-group select:focus {{ outline: none; border-color: #6b8e6b; box-shadow: 0 0 0 3px rgba(107,142,107,0.1); }}
-            .btn-save {{ padding: 12px 24px; background: #6b8e6b; color: white; border: none; border-radius: 8px; font-size: 14px; font-weight: 500; cursor: pointer; transition: background 0.2s; }}
+            .btn-save {{ padding: 12px 24px; background: #6b8e6b; color: white; border: none; border-radius: 8px; font-size: 14px; font-weight: 500; cursor: pointer; transition: background 0.4s ease-out; }}
             .btn-save:hover {{ background: #5a7d5a; }}
             
-            .add-card {{ background: white; border: 2px dashed #d4ccc4; border-radius: 12px; padding: 24px; text-align: center; cursor: pointer; transition: all 0.2s; }}
+            .add-card {{ background: white; border: 2px dashed #d4ccc4; border-radius: 12px; padding: 24px; text-align: center; cursor: pointer; transition: all 0.4s ease-out; }}
             .add-card:hover {{ border-color: #6b8e6b; background: #faf8f5; }}
             .add-card-text {{ color: #8a7e74; font-size: 14px; }}
-            .add-form {{ display: none; background: white; border: 1px solid #e8e0d8; border-radius: 12px; padding: 24px; }}
-            .add-form.open {{ display: block; }}
+            .add-form {{ max-height: 0; opacity: 0; overflow: hidden; background: white; border: 1px solid #e8e0d8; border-radius: 12px; padding: 0 24px; transition: max-height 0.5s ease-out, opacity 0.4s ease-out, padding 0.4s ease-out; }}
+            .add-form.open {{ max-height: 800px; opacity: 1; padding: 24px; }}
             
             .badge {{ display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 500; }}
             .badge-green {{ background: #e8f0e4; color: #3d5c3d; }}
             .badge-red {{ background: #f5e6e6; color: #991b1b; }}
             .badge-gray {{ background: #f0ebe4; color: #8a7e74; }}
             
-            .chevron {{ transition: transform 0.2s; font-size: 12px; color: #a89e94; }}
+            .chevron {{ transition: transform 0.4s ease-out; font-size: 12px; color: #a89e94; }}
             .chevron.open {{ transform: rotate(180deg); }}
         </style>
     </head>
@@ -857,27 +862,28 @@ def view_logs(min_mag: float = 0, triggered_only: int = 0):
     <title>预警日志 - 地震预警</title>
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; background: #faf8f5; color: #2d2a26; min-height: 100vh; line-height: 1.6; }}
+        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; background: #faf8f5; color: #2d2a26; min-height: 100vh; line-height: 1.6; animation: fadeIn 0.6s ease-out; }}
+        @keyframes fadeIn {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
         nav {{ background: #faf8f5; box-shadow: 0 1px 2px rgba(0,0,0,0.04); padding: 0 24px; position: sticky; top: 0; z-index: 100; }}
         .nav-inner {{ max-width: 800px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 64px; }}
         .nav-brand {{ font-size: 18px; font-weight: 400; color: #c53030; display: flex; align-items: center; gap: 10px; letter-spacing: 2px; }}
         .nav-links {{ display: flex; gap: 10px; }}
-        .nav-link {{ padding: 8px 18px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 400; color: #8a7e74; transition: all 0.2s; }}
-        .nav-link:hover {{ background: #f0ebe4; color: #2d2a26; }}
+        .nav-link {{ padding: 8px 18px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 400; color: #8a7e74; transition: all 0.4s ease-out; }}
+        .nav-link:hover {{ background: #f5f0ea; color: #2d2a26; }}
         .nav-link.active {{ background: #c53030; color: white; font-weight: 500; }}
         .main {{ max-width: 800px; margin: 0 auto; padding: 32px 24px; }}
         .section-header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }}
         .section-title {{ font-size: 16px; font-weight: 500; color: #2d2a26; }}
         .filter-bar {{ display: flex; gap: 16px; align-items: center; background: white; padding: 16px 20px; border-radius: 12px; border: 1px solid #e8e0d8; margin-bottom: 24px; flex-wrap: wrap; }}
         .filter-bar label {{ font-size: 13px; color: #8a7e74; }}
-        .filter-bar input, .filter-bar select {{ padding: 10px 14px; border: 1px solid #e8e0d8; border-radius: 8px; font-size: 14px; background: white; }}
+        .filter-bar input, .filter-bar select {{ padding: 10px 14px; border: 1px solid #e8e0d8; border-radius: 8px; font-size: 14px; background: white; transition: border-color 0.4s ease-out; }}
         .filter-bar input:focus, .filter-bar select:focus {{ outline: none; border-color: #6b8e6b; }}
-        .btn {{ padding: 10px 18px; border-radius: 8px; font-size: 13px; font-weight: 500; text-decoration: none; cursor: pointer; border: none; }}
+        .btn {{ padding: 10px 18px; border-radius: 8px; font-size: 13px; font-weight: 500; text-decoration: none; cursor: pointer; border: none; transition: all 0.4s ease-out; }}
         .btn-primary {{ background: #6b8e6b; color: white; }}
         .btn-primary:hover {{ background: #5a7d5a; }}
         .btn-ghost {{ background: #f0ebe4; color: #8a7e74; }}
         .btn-ghost:hover {{ background: #e8e0d8; }}
-        .event-card {{ background: white; border: 1px solid #e8e0d8; border-radius: 12px; padding: 24px; margin-bottom: 16px; transition: box-shadow 0.2s; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }}
+        .event-card {{ background: white; border: 1px solid #e8e0d8; border-radius: 12px; padding: 24px; margin-bottom: 16px; transition: box-shadow 0.4s ease-out; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }}
         .event-card:hover {{ box-shadow: 0 2px 8px rgba(0,0,0,0.06); }}
         .card-triggered {{ border-left: 4px solid #c53030; }}
         .card-normal {{ border-left: 4px solid #e8e0d8; }}
@@ -977,22 +983,23 @@ def view_ws_logs(level: str = "all"):
     <title>连接日志 - 地震预警</title>
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; background: #faf8f5; color: #2d2a26; min-height: 100vh; line-height: 1.6; }}
+        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; background: #faf8f5; color: #2d2a26; min-height: 100vh; line-height: 1.6; animation: fadeIn 0.6s ease-out; }}
+        @keyframes fadeIn {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
         nav {{ background: #faf8f5; box-shadow: 0 1px 2px rgba(0,0,0,0.04); padding: 0 24px; position: sticky; top: 0; z-index: 100; }}
         .nav-inner {{ max-width: 800px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 64px; }}
         .nav-brand {{ font-size: 18px; font-weight: 400; color: #c53030; display: flex; align-items: center; gap: 10px; letter-spacing: 2px; }}
         .nav-links {{ display: flex; gap: 10px; }}
-        .nav-link {{ padding: 8px 18px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 400; color: #8a7e74; transition: all 0.2s; }}
-        .nav-link:hover {{ background: #f0ebe4; color: #2d2a26; }}
+        .nav-link {{ padding: 8px 18px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 400; color: #8a7e74; transition: all 0.4s ease-out; }}
+        .nav-link:hover {{ background: #f5f0ea; color: #2d2a26; }}
         .nav-link.active {{ background: #c53030; color: white; font-weight: 500; }}
         .main {{ max-width: 800px; margin: 0 auto; padding: 32px 24px; }}
         .section-header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }}
         .section-title {{ font-size: 16px; font-weight: 500; color: #2d2a26; }}
         .filter-bar {{ display: flex; gap: 16px; align-items: center; background: white; padding: 16px 20px; border-radius: 12px; border: 1px solid #e8e0d8; margin-bottom: 24px; flex-wrap: wrap; }}
         .filter-bar label {{ font-size: 13px; color: #8a7e74; }}
-        .filter-bar select {{ padding: 10px 14px; border: 1px solid #e8e0d8; border-radius: 8px; font-size: 14px; background: white; }}
+        .filter-bar select {{ padding: 10px 14px; border: 1px solid #e8e0d8; border-radius: 8px; font-size: 14px; background: white; transition: border-color 0.4s ease-out; }}
         .filter-bar select:focus {{ outline: none; border-color: #6b8e6b; }}
-        .btn {{ padding: 10px 18px; border-radius: 8px; font-size: 13px; font-weight: 500; text-decoration: none; cursor: pointer; border: none; }}
+        .btn {{ padding: 10px 18px; border-radius: 8px; font-size: 13px; font-weight: 500; text-decoration: none; cursor: pointer; border: none; transition: all 0.4s ease-out; }}
         .btn-primary {{ background: #6b8e6b; color: white; }}
         .btn-primary:hover {{ background: #5a7d5a; }}
         .btn-ghost {{ background: #f0ebe4; color: #8a7e74; }}
@@ -1077,13 +1084,14 @@ def view_map():
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; animation: fadeIn 0.6s ease-out; }
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
         nav { background: #faf8f5; box-shadow: 0 1px 2px rgba(0,0,0,0.04); padding: 0 24px; position: fixed; top: 0; left: 0; right: 0; z-index: 1000; height: 64px; }
         .nav-inner { max-width: 100%; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 64px; }
         .nav-brand { font-size: 18px; font-weight: 400; color: #c53030; display: flex; align-items: center; gap: 10px; letter-spacing: 2px; }
         .nav-links { display: flex; gap: 10px; }
-        .nav-link { padding: 8px 18px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 400; color: #8a7e74; transition: all 0.2s; }
-        .nav-link:hover { background: #f0ebe4; color: #2d2a26; }
+        .nav-link { padding: 8px 18px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 400; color: #8a7e74; transition: all 0.4s ease-out; }
+        .nav-link:hover { background: #f5f0ea; color: #2d2a26; }
         .nav-link.active { background: #c53030; color: white; font-weight: 500; }
         #map { width: 100%; height: calc(100vh - 64px); margin-top: 64px; }
         .legend { position: fixed; bottom: 24px; left: 24px; z-index: 1000; background: #faf8f5; padding: 16px 20px; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,0.08); border: 1px solid #e8e0d8; }
