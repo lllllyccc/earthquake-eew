@@ -142,6 +142,7 @@ def earthquake_monitor_thread():
             log_ws_event("INFO", f"正在连接 {ws_url}")
             ws_status["error"] = None
             ws = create_connection(ws_url, timeout=30)
+            ws.settimeout(None)
             ws_status["connected"] = True
             ws_status["last_connect"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             ws_status["reconnect_count"] += 1
@@ -306,7 +307,7 @@ threading.Thread(target=backup_polling_thread, daemon=True).start()
 
 # ==================== 备用数据源：P2P 地震情报 WebSocket ====================
 def p2pquake_websocket_thread():
-    P2P_WS_URL = "ws://api.p2pquake.net/v2/ws"
+    P2P_WS_URL = "wss://api.p2pquake.net/v2/ws"
     backoff = 5
     max_backoff = 60
     
