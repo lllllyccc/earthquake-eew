@@ -33,8 +33,7 @@ ws_status = {
     "last_data": None,
     "last_event": None,
     "reconnect_count": 0,
-    "error": None,
-    "source": "websocket"
+    "error": None
 }
 
 backup_status = {
