@@ -183,8 +183,12 @@ def earthquake_monitor_thread():
                     log_ws_event("INFO", "收到数据，退避重置")
                 ws_status["last_data"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 event_data = json.loads(result)
+                msg_type = event_data.get("type", "unknown")
                 
-                if event_data.get("type") == "eew":
+                if msg_type != "eew" and msg_type not in ("heartbeat", "pong"):
+                    log_ws_event("INFO", f"收到非EEW数据: type={msg_type}")
+                
+                if msg_type == "eew":
                     api_source = event_data.get("api", "unknown")
                     locations_list = load_config()
                     
