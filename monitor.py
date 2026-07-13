@@ -187,8 +187,8 @@ def earthquake_monitor_thread():
             logger.info("正在连接 WebSocket: %s", ws_url)
             log_ws_event("INFO", f"正在连接 {ws_url}")
             ws_status["error"] = None
-            ws = create_connection(ws_url, timeout=30)
-            ws.settimeout(None)
+            ws = create_connection(ws_url, timeout=30, ping_interval=60, ping_timeout=10)
+            ws.settimeout(120)
             ws_status["connected"] = True
             ws_status["last_connect"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             ws_status["reconnect_count"] += 1
