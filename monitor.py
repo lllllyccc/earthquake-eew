@@ -192,17 +192,20 @@ def earthquake_monitor_thread():
             ws_status["connected"] = True
             ws_status["last_connect"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             ws_status["reconnect_count"] += 1
+            backoff = 1
             log_ws_event("INFO", f"连接成功 (第{ws_status['reconnect_count']}次)")
             logger.info("WebSocket 连接成功")
             while True:
                 result = ws.recv()
                 if not result:
+                    log_ws_event("WARN", "收到空消息")
                     continue
                 if "heartbeat" in result:
                     try:
                         ws.send("ping")
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log_ws_event("ERROR", f"发送ping失败: {e}")
+                    log_ws_event("DEBUG", "收到heartbeat，已回复ping")
                     continue
                 if backoff > 1:
                     backoff = 1
