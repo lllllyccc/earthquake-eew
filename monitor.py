@@ -109,7 +109,7 @@ def calculate_intensity(mag, distance, depth=0):
         a, b, c, d = 2.3, 3.7, 10.0, -1.0
     else:
         a, b, c, d = 2.0, 3.8, 10.0, -0.8
-    return a * mag - b * math.log10(hypocentral_dist + c) + d
+    return max(0, a * mag - b * math.log10(hypocentral_dist + c) + d)
 
 def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0, is_test=False):
     title = f"🚨地震预警({'测试' if is_test else loc_cfg['name']})"
