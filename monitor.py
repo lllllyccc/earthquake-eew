@@ -108,9 +108,16 @@ def calculate_intensity(mag, distance, depth=0):
         a, b, c, d = 2.0, 3.8, 10.0, -0.8
     return a * mag - b * math.log10(hypocentral_dist + c) + d
 
-def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, is_test=False):
+def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0, is_test=False):
     title = f"🚨地震预警({'测试' if is_test else loc_cfg['name']})"
-    body = f"【避险通知】{location}发生{mag}级地震！预计{countdown}秒后影响 {loc_cfg['name'].split('(')[0]}，预估烈度{intensity:.1f}级！"
+    body = (f"【避险通知】{location}发生{mag}级地震！\n"
+            f"预计{countdown}秒后影响 {loc_cfg['name'].split('(')[0]}\n"
+            f"预估烈度: {intensity:.1f}级\n"
+            f"震级: M{mag}\n"
+            f"位置: {location}\n"
+            f"纬度: {lat:.4f}\n"
+            f"经度: {lng:.4f}\n"
+            f"深度: {depth:.1f}km")
     
     base_push_url = loc_cfg.get("PUSH_URL", "").strip()
     if not base_push_url:
@@ -222,7 +229,7 @@ def earthquake_monitor_thread():
                         
                         if triggered:
                             logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f, 倒计时%ds", loc["name"], distance, local_intensity, countdown)
-                            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc)
+                            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth)
                     
                     log_earthquake_event(event_data, event_results)
                     ws_status["last_event"] = f"{eq_loc} M{mag}"
@@ -263,7 +270,7 @@ def earthquake_monitor_thread():
                                 })
                                 
                                 if triggered:
-                                    trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc)
+                                    trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth)
                             
                             list_event = {
                                 "type": "eew",
@@ -367,7 +374,7 @@ def backup_polling_thread():
                     
                     if triggered:
                         logger.info("[备用源] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f", loc["name"], distance, local_intensity)
-                        trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc)
+                        trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng)
                 
                 backup_event = {
                     "type": "eew",
@@ -458,7 +465,7 @@ def p2pquake_websocket_thread():
                         
                         if triggered:
                             logger.info("[P2P] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f", loc["name"], distance, local_intensity)
-                            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc)
+                            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng)
                     
                     p2p_event = {
                         "type": "eew",
