@@ -126,13 +126,29 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
     if not base_push_url:
         logger.warning("策略 %s 未配置 PUSH_URL，跳过推送", loc_cfg.get("name"))
         return False
-        
+    
+    sound_type = loc_cfg.get("SOUND_TYPE", "alarm")
+    call_duration = loc_cfg.get("CALL_DURATION", "0")
+    
+    if sound_type == "normal":
+        level = "passive"
+        sound = ""
+        call = "0"
+    elif call_duration == "1":
+        level = "critical"
+        sound = sound_type
+        call = "1"
+    else:
+        level = "active"
+        sound = sound_type
+        call = "0"
+    
     url = f"{base_push_url}/{title}/{body}"
     params = {
-        "level": "critical" if loc_cfg.get("CALL_DURATION") == "1" else "active",
+        "level": level,
         "volume": "5", "group": "Earthquake",
-        "sound": loc_cfg.get("SOUND_TYPE", "alarm"),
-        "call": loc_cfg.get("CALL_DURATION", "1")
+        "sound": sound,
+        "call": call
     }
     try: 
         res = requests.get(url, params=params, timeout=10)
@@ -560,7 +576,7 @@ def index():
             <div class="strategy-header" onclick="toggleStrategy({c['id']})">
                 <div>
                     <div class="strategy-name">{safe_name}</div>
-                    <div class="strategy-meta">烈度 {c['MIN_INTENSITY']} - {c['MAX_INTENSITY']} · {'防空警报' if c['SOUND_TYPE']=='alarm' else '电子音'} · {'持续呼叫' if c['CALL_DURATION']=='1' else '单次提醒'}</div>
+                    <div class="strategy-meta">烈度 {c['MIN_INTENSITY']} - {c['MAX_INTENSITY']} · {'防空警报' if c['SOUND_TYPE']=='alarm' else '电子音' if c['SOUND_TYPE']=='electronic' else '普通通知'} · {'持续呼叫' if c['CALL_DURATION']=='1' else '单次提醒'}</div>
                 </div>
                 <div class="strategy-actions">
                     <a href="/test/{c['id']}" class="btn-test" onclick="event.stopPropagation()">测试</a>
@@ -585,6 +601,7 @@ def index():
                             <select name="sound">
                                 <option value="alarm" {"selected" if c['SOUND_TYPE']=='alarm' else ""}>防空警报</option>
                                 <option value="electronic" {"selected" if c['SOUND_TYPE']=='electronic' else ""}>电子音</option>
+                                <option value="normal" {"selected" if c['SOUND_TYPE']=='normal' else ""}>普通通知</option>
                             </select>
                         </div>
                         <div class="form-group">
@@ -740,10 +757,11 @@ def index():
                         <div class="form-row">
                             <div class="form-group">
                                 <label>警报声音</label>
-                                <select name="sound">
-                                    <option value="alarm">防空警报</option>
-                                    <option value="electronic">电子音</option>
-                                </select>
+                            <select name="sound">
+                                <option value="alarm">防空警报</option>
+                                <option value="electronic">电子音</option>
+                                <option value="normal">普通通知</option>
+                            </select>
                             </div>
                             <div class="form-group">
                                 <label>持续呼叫</label>
