@@ -194,9 +194,9 @@ def earthquake_monitor_thread():
                     
                     eq_lat = float(event_data.get("Latitude", 0))
                     eq_lng = float(event_data.get("Longitude", 0))
-                    mag = float(event_data.get("Mag", 0))
-                    eq_loc = event_data.get("Location", "未知")
-                    depth = float(event_data.get("Depth", 0))
+                    mag = float(event_data.get("Magnitude", event_data.get("Mag", 0)))
+                    eq_loc = event_data.get("HypoCenter", event_data.get("Location", "未知"))
+                    depth = float(event_data.get("Depth", 0) or 0)
                     logger.info("收到EEW [%s]: %s %.1f级 (%.2f, %.2f) 深度%skm", api_source, eq_loc, mag, eq_lat, eq_lng, depth)
                     
                     event_results = []
