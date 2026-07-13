@@ -278,8 +278,7 @@ def earthquake_monitor_thread():
                             mag = float(eq_data.get("magnitude", 0))
                             eq_loc = eq_data.get("location", "未知")
                             depth = float(eq_data.get("depth", 0) or 0)
-                            intensity = eq_data.get("intensity", "0")
-                            logger.info("收到地震信息 [%s]: %s M%.1f 深度%skm 烈度%s", msg_type, eq_loc, mag, depth, intensity)
+                            logger.info("收到地震信息 [%s]: %s M%.1f 深度%skm", msg_type, eq_loc, mag, depth)
                             
                             processed_events.add(event_id)
                             if len(processed_events) > MAX_PROCESSED_EVENTS:
@@ -292,23 +291,13 @@ def earthquake_monitor_thread():
                                 local_intensity = calculate_intensity(mag, distance, depth)
                                 countdown = int(distance / S_WAVE_SPEED)
                                 
-                                min_i = float(loc["MIN_INTENSITY"])
-                                max_i = float(loc["MAX_INTENSITY"])
-                                
-                                in_range = min_i <= local_intensity <= max_i
-                                is_close_quake = distance < 50 and min_i <= local_intensity
-                                triggered = (in_range or is_close_quake) and countdown > 0
-                                
                                 event_results.append({
                                     "strategy": loc["name"],
                                     "distance_km": round(distance, 1),
                                     "local_intensity": round(local_intensity, 1),
                                     "countdown_s": countdown,
-                                    "triggered": triggered
+                                    "triggered": False
                                 })
-                                
-                                if triggered:
-                                    trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth)
                             
                             list_event = {
                                 "type": "eew",
