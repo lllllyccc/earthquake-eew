@@ -43,6 +43,9 @@ backup_status = {
     "last_event_id": None
 }
 
+processed_events = set()
+MAX_PROCESSED_EVENTS = 1000
+
 # ==================== 1. 配置读写逻辑 ====================
 def load_config():
     default = [
@@ -239,6 +242,21 @@ def earthquake_monitor_thread():
                         if not key.startswith("No"):
                             continue
                         try:
+                            event_id = eq_data.get("EventID", "")
+                            if event_id in processed_events:
+                                continue
+                            
+                            eq_time = eq_data.get("time", "")
+                            if eq_time:
+                                try:
+                                    from datetime import datetime as dt
+                                    eq_dt = dt.strptime(eq_time, "%Y-%m-%d %H:%M:%S")
+                                    if (datetime.now() - eq_dt).total_seconds() > 600:
+                                        processed_events.add(event_id)
+                                        continue
+                                except Exception:
+                                    pass
+                            
                             eq_lat = float(eq_data.get("latitude", 0))
                             eq_lng = float(eq_data.get("longitude", 0))
                             mag = float(eq_data.get("magnitude", 0))
@@ -246,6 +264,10 @@ def earthquake_monitor_thread():
                             depth = float(eq_data.get("depth", 0) or 0)
                             intensity = eq_data.get("intensity", "0")
                             logger.info("收到地震信息 [%s]: %s M%.1f 深度%skm 烈度%s", msg_type, eq_loc, mag, depth, intensity)
+                            
+                            processed_events.add(event_id)
+                            if len(processed_events) > MAX_PROCESSED_EVENTS:
+                                processed_events.clear()
                             
                             locations_list = load_config()
                             event_results = []
