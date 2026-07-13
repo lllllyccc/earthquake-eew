@@ -228,50 +228,56 @@ def earthquake_monitor_thread():
                     ws_status["last_event"] = f"{eq_loc} M{mag}"
                 
                 elif msg_type in ("cenc_eqlist", "jma_eqlist"):
-                    eq_lat = float(event_data.get("latitude", 0))
-                    eq_lng = float(event_data.get("longitude", 0))
-                    mag = float(event_data.get("magnitude", 0))
-                    eq_loc = event_data.get("location", "未知")
-                    depth = float(event_data.get("depth", 0) or 0)
-                    intensity = event_data.get("intensity", "0")
-                    logger.info("收到地震信息 [%s]: %s M%.1f 深度%skm 烈度%s", msg_type, eq_loc, mag, depth, intensity)
-                    
-                    locations_list = load_config()
-                    event_results = []
-                    for loc in locations_list:
-                        distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
-                        local_intensity = calculate_intensity(mag, distance, depth)
-                        countdown = int(distance / S_WAVE_SPEED)
-                        
-                        min_i = float(loc["MIN_INTENSITY"])
-                        max_i = float(loc["MAX_INTENSITY"])
-                        
-                        in_range = min_i <= local_intensity <= max_i
-                        is_close_quake = distance < 50 and min_i <= local_intensity
-                        triggered = (in_range or is_close_quake) and countdown > 0
-                        
-                        event_results.append({
-                            "strategy": loc["name"],
-                            "distance_km": round(distance, 1),
-                            "local_intensity": round(local_intensity, 1),
-                            "countdown_s": countdown,
-                            "triggered": triggered
-                        })
-                        
-                        if triggered:
-                            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc)
-                    
-                    list_event = {
-                        "type": "eew",
-                        "api": msg_type,
-                        "HypoCenter": eq_loc,
-                        "Magnitude": mag,
-                        "Latitude": eq_lat,
-                        "Longitude": eq_lng,
-                        "Depth": depth
-                    }
-                    log_earthquake_event(list_event, event_results)
-                    ws_status["last_event"] = f"{eq_loc} M{mag}"
+                    for key, eq_data in event_data.items():
+                        if not key.startswith("No"):
+                            continue
+                        try:
+                            eq_lat = float(eq_data.get("latitude", 0))
+                            eq_lng = float(eq_data.get("longitude", 0))
+                            mag = float(eq_data.get("magnitude", 0))
+                            eq_loc = eq_data.get("location", "未知")
+                            depth = float(eq_data.get("depth", 0) or 0)
+                            intensity = eq_data.get("intensity", "0")
+                            logger.info("收到地震信息 [%s]: %s M%.1f 深度%skm 烈度%s", msg_type, eq_loc, mag, depth, intensity)
+                            
+                            locations_list = load_config()
+                            event_results = []
+                            for loc in locations_list:
+                                distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
+                                local_intensity = calculate_intensity(mag, distance, depth)
+                                countdown = int(distance / S_WAVE_SPEED)
+                                
+                                min_i = float(loc["MIN_INTENSITY"])
+                                max_i = float(loc["MAX_INTENSITY"])
+                                
+                                in_range = min_i <= local_intensity <= max_i
+                                is_close_quake = distance < 50 and min_i <= local_intensity
+                                triggered = (in_range or is_close_quake) and countdown > 0
+                                
+                                event_results.append({
+                                    "strategy": loc["name"],
+                                    "distance_km": round(distance, 1),
+                                    "local_intensity": round(local_intensity, 1),
+                                    "countdown_s": countdown,
+                                    "triggered": triggered
+                                })
+                                
+                                if triggered:
+                                    trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc)
+                            
+                            list_event = {
+                                "type": "eew",
+                                "api": msg_type,
+                                "HypoCenter": eq_loc,
+                                "Magnitude": mag,
+                                "Latitude": eq_lat,
+                                "Longitude": eq_lng,
+                                "Depth": depth
+                            }
+                            log_earthquake_event(list_event, event_results)
+                            ws_status["last_event"] = f"{eq_loc} M{mag}"
+                        except Exception as e:
+                            logger.error("处理地震列表数据失败: %s", e)
                             
         except Exception as e:
             ws_status["connected"] = False
