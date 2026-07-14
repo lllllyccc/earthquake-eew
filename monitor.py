@@ -9,6 +9,7 @@ import threading
 from html import escape
 from datetime import datetime
 import socket
+import traceback
 from websocket import create_connection
 from fastapi import FastAPI, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -177,161 +178,179 @@ def log_ws_event(level, message):
     except Exception as e:
         logger.error("写入WS日志失败: %s", e)
 
+def process_eew_data(raw_message):
+    """处理地震预警数据，提取出来供 wolfx 和 P2P 共用"""
+    event_data = json.loads(raw_message)
+    msg_type = event_data.get("type", "unknown")
+    
+    if msg_type not in ("heartbeat", "pong"):
+        log_ws_event("INFO", f"收到数据: type={msg_type}")
+    
+    if msg_type == "eew":
+        api_source = event_data.get("api", "unknown")
+        locations_list = load_config()
+        
+        eq_lat = float(event_data.get("Latitude", 0))
+        eq_lng = float(event_data.get("Longitude", 0))
+        mag = float(event_data.get("Magnitude", event_data.get("Mag", 0)))
+        eq_loc = event_data.get("HypoCenter", event_data.get("Location", "未知"))
+        depth = float(event_data.get("Depth", 0) or 0)
+        logger.info("收到EEW [%s]: %s %.1f级 (%.2f, %.2f) 深度%skm", api_source, eq_loc, mag, eq_lat, eq_lng, depth)
+        
+        event_results = []
+        for loc in locations_list:
+            distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
+            local_intensity = calculate_intensity(mag, distance, depth)
+            countdown = int(distance / S_WAVE_SPEED)
+            
+            min_i = float(loc["MIN_INTENSITY"])
+            max_i = float(loc["MAX_INTENSITY"])
+            
+            in_range = min_i <= local_intensity <= max_i
+            is_close_quake = distance < 50 and min_i <= local_intensity
+            triggered = (in_range or is_close_quake) and countdown > 0
+            
+            event_results.append({
+                "strategy": loc["name"],
+                "distance_km": round(distance, 1),
+                "local_intensity": round(local_intensity, 1),
+                "countdown_s": countdown,
+                "triggered": triggered
+            })
+            
+            if triggered:
+                logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f, 倒计时%ds", loc["name"], distance, local_intensity, countdown)
+                trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth)
+        
+        log_earthquake_event(event_data, event_results)
+        ws_status["last_event"] = f"{eq_loc} M{mag}"
+    
+    elif msg_type in ("cenc_eqlist", "jma_eqlist"):
+        for key, eq_data in event_data.items():
+            if not key.startswith("No"):
+                continue
+            try:
+                event_id = eq_data.get("EventID", "")
+                if event_id in processed_events:
+                    continue
+                
+                eq_time = eq_data.get("time", "")
+                if eq_time:
+                    try:
+                        from datetime import datetime as dt
+                        eq_dt = dt.strptime(eq_time, "%Y-%m-%d %H:%M:%S")
+                        if (datetime.now() - eq_dt).total_seconds() > 600:
+                            processed_events.add(event_id)
+                            continue
+                    except Exception:
+                        pass
+                
+                eq_lat = float(eq_data.get("latitude", 0))
+                eq_lng = float(eq_data.get("longitude", 0))
+                mag = float(eq_data.get("magnitude", 0))
+                eq_loc = eq_data.get("location", "未知")
+                depth = float(eq_data.get("depth", 0) or 0)
+                logger.info("收到地震信息 [%s]: %s M%.1f 深度%skm", msg_type, eq_loc, mag, depth)
+                
+                processed_events.add(event_id)
+                if len(processed_events) > MAX_PROCESSED_EVENTS:
+                    processed_events.clear()
+                
+                locations_list = load_config()
+                event_results = []
+                for loc in locations_list:
+                    distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
+                    local_intensity = calculate_intensity(mag, distance, depth)
+                    countdown = int(distance / S_WAVE_SPEED)
+                    
+                    event_results.append({
+                        "strategy": loc["name"],
+                        "distance_km": round(distance, 1),
+                        "local_intensity": round(local_intensity, 1),
+                        "countdown_s": countdown,
+                        "triggered": False
+                    })
+                
+                list_event = {
+                    "type": "eew",
+                    "api": msg_type,
+                    "HypoCenter": eq_loc,
+                    "Magnitude": mag,
+                    "Latitude": eq_lat,
+                    "Longitude": eq_lng,
+                    "Depth": depth
+                }
+                log_earthquake_event(list_event, event_results)
+                ws_status["last_event"] = f"{eq_loc} M{mag}"
+            except Exception as e:
+                logger.error("处理地震列表数据失败: %s", e)
+
+
 def earthquake_monitor_thread():
+    """主数据源: wolfx.jp WebSocket (socket级别超时避免 settimeout bug)"""
     ws_url = "wss://ws-api.wolfx.jp/all_eew"
-    backoff = 1
-    max_backoff = 30
+    reconnect_count = 0
+    
     while True:
         ws = None
         try:
-            logger.info("正在连接 WebSocket: %s", ws_url)
-            log_ws_event("INFO", f"正在连接 {ws_url}")
+            logger.info("[Wolfx] 正在连接 WebSocket: %s", ws_url)
+            log_ws_event("INFO", "正在连接 {}".format(ws_url))
             ws_status["error"] = None
+            
             ws = create_connection(ws_url, timeout=30, header={"User-Agent": "Mozilla/5.0"})
-            ws.settimeout(120)
+            # 直接在底层 socket 设超时，不用 ws.settimeout()（它有bug）
+            ws.sock.settimeout(75)  # 超过服务端 heartbeat 间隔(60s)
+            
             ws_status["connected"] = True
+            reconnect_count += 1
+            ws_status["reconnect_count"] = reconnect_count
             ws_status["last_connect"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            ws_status["reconnect_count"] += 1
-            log_ws_event("INFO", f"连接成功 (第{ws_status['reconnect_count']}次)")
-            logger.info("WebSocket 连接成功")
+            log_ws_event("INFO", "连接成功 (第{}次)".format(reconnect_count))
+            logger.info("[Wolfx] WebSocket 连接成功")
+            
             while True:
-                result = ws.recv()
+                try:
+                    result = ws.recv()
+                except (socket.timeout, TimeoutError):
+                    # socket 超时是正常的（heartbeat间隔~60s)，继续等待
+                    continue
+                except Exception:
+                    # 其他异常视为连接断开
+                    raise
+                
                 if not result:
-                    log_ws_event("WARN", "收到空消息")
-                    continue
+                    # None 表示收到 WebSocket close frame
+                    log_ws_event("WARN", "收到close帧，准备重连")
+                    raise Exception("WebSocket closed by server")
+                
                 if "heartbeat" in result:
-                    try:
-                        ws.send("ping")
-                    except Exception as e:
-                        log_ws_event("ERROR", f"发送ping失败: {e}")
-                    log_ws_event("DEBUG", "收到heartbeat，已回复ping")
+                    log_ws_event("DEBUG", "收到heartbeat")
                     continue
-                if backoff > 1:
-                    backoff = 1
-                    log_ws_event("INFO", "收到数据，退避重置")
+                
                 ws_status["last_data"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                event_data = json.loads(result)
-                msg_type = event_data.get("type", "unknown")
-                
-                if msg_type not in ("heartbeat", "pong"):
-                    log_ws_event("INFO", f"收到数据: type={msg_type}")
-                
-                if msg_type == "eew":
-                    api_source = event_data.get("api", "unknown")
-                    locations_list = load_config()
+                try:
+                    process_eew_data(result)
+                except Exception as e:
+                    logger.error("处理 wolfx 数据失败: %s", e)
                     
-                    eq_lat = float(event_data.get("Latitude", 0))
-                    eq_lng = float(event_data.get("Longitude", 0))
-                    mag = float(event_data.get("Magnitude", event_data.get("Mag", 0)))
-                    eq_loc = event_data.get("HypoCenter", event_data.get("Location", "未知"))
-                    depth = float(event_data.get("Depth", 0) or 0)
-                    logger.info("收到EEW [%s]: %s %.1f级 (%.2f, %.2f) 深度%skm", api_source, eq_loc, mag, eq_lat, eq_lng, depth)
-                    
-                    event_results = []
-                    for loc in locations_list:
-                        distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
-                        local_intensity = calculate_intensity(mag, distance, depth)
-                        countdown = int(distance / S_WAVE_SPEED)
-                        
-                        min_i = float(loc["MIN_INTENSITY"])
-                        max_i = float(loc["MAX_INTENSITY"])
-                        
-                        in_range = min_i <= local_intensity <= max_i
-                        is_close_quake = distance < 50 and min_i <= local_intensity
-                        triggered = (in_range or is_close_quake) and countdown > 0
-                        
-                        event_results.append({
-                            "strategy": loc["name"],
-                            "distance_km": round(distance, 1),
-                            "local_intensity": round(local_intensity, 1),
-                            "countdown_s": countdown,
-                            "triggered": triggered
-                        })
-                        
-                        if triggered:
-                            logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f, 倒计时%ds", loc["name"], distance, local_intensity, countdown)
-                            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth)
-                    
-                    log_earthquake_event(event_data, event_results)
-                    ws_status["last_event"] = f"{eq_loc} M{mag}"
-                
-                elif msg_type in ("cenc_eqlist", "jma_eqlist"):
-                    for key, eq_data in event_data.items():
-                        if not key.startswith("No"):
-                            continue
-                        try:
-                            event_id = eq_data.get("EventID", "")
-                            if event_id in processed_events:
-                                continue
-                            
-                            eq_time = eq_data.get("time", "")
-                            if eq_time:
-                                try:
-                                    from datetime import datetime as dt
-                                    eq_dt = dt.strptime(eq_time, "%Y-%m-%d %H:%M:%S")
-                                    if (datetime.now() - eq_dt).total_seconds() > 600:
-                                        processed_events.add(event_id)
-                                        continue
-                                except Exception:
-                                    pass
-                            
-                            eq_lat = float(eq_data.get("latitude", 0))
-                            eq_lng = float(eq_data.get("longitude", 0))
-                            mag = float(eq_data.get("magnitude", 0))
-                            eq_loc = eq_data.get("location", "未知")
-                            depth = float(eq_data.get("depth", 0) or 0)
-                            logger.info("收到地震信息 [%s]: %s M%.1f 深度%skm", msg_type, eq_loc, mag, depth)
-                            
-                            processed_events.add(event_id)
-                            if len(processed_events) > MAX_PROCESSED_EVENTS:
-                                processed_events.clear()
-                            
-                            locations_list = load_config()
-                            event_results = []
-                            for loc in locations_list:
-                                distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
-                                local_intensity = calculate_intensity(mag, distance, depth)
-                                countdown = int(distance / S_WAVE_SPEED)
-                                
-                                event_results.append({
-                                    "strategy": loc["name"],
-                                    "distance_km": round(distance, 1),
-                                    "local_intensity": round(local_intensity, 1),
-                                    "countdown_s": countdown,
-                                    "triggered": False
-                                })
-                            
-                            list_event = {
-                                "type": "eew",
-                                "api": msg_type,
-                                "HypoCenter": eq_loc,
-                                "Magnitude": mag,
-                                "Latitude": eq_lat,
-                                "Longitude": eq_lng,
-                                "Depth": depth
-                            }
-                            log_earthquake_event(list_event, event_results)
-                            ws_status["last_event"] = f"{eq_loc} M{mag}"
-                        except Exception as e:
-                            logger.error("处理地震列表数据失败: %s", e)
-                            
-        except Exception as e:
+        except BaseException as e:
             ws_status["connected"] = False
             ws_status["error"] = str(e)[:200]
-            error_msg = f"连接异常: {type(e).__name__}: {e}"
+            error_msg = "连接异常: {}: {}".format(type(e).__name__, e)
             log_ws_event("ERROR", error_msg)
-            logger.error("地震监控线程异常: %s", e, exc_info=True)
-            logger.info("等待 %d 秒后重连...", backoff)
-            time.sleep(backoff)
-            backoff = min(backoff * 2, max_backoff)
+            logger.error("[Wolfx] %s\n%s", error_msg, traceback.format_exc())
+            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                raise
         finally:
             if ws:
                 try:
                     ws.close()
                 except Exception:
                     pass
-
-threading.Thread(target=earthquake_monitor_thread, daemon=True).start()
+        
+        logger.info("[Wolfx] 等待 5 秒后重连...")
+        time.sleep(5)
 
 # ==================== 备用数据源：轮询 USGS 地震 API ====================
 def backup_polling_thread():
@@ -420,13 +439,11 @@ def backup_polling_thread():
         except Exception as e:
             logger.error("[备用源] 轮询异常: %s", e)
 
-threading.Thread(target=backup_polling_thread, daemon=True).start()
-
 # ==================== 备用数据源：P2P 地震情报 WebSocket ====================
 def p2pquake_websocket_thread():
     P2P_WS_URL = "wss://api.p2pquake.net/v2/ws"
-    backoff = 10
-    max_backoff = 300
+    backoff = 30       # 初始退避 30 秒，避免 Cloudflare 429
+    max_backoff = 600  # 最大退避 10 分钟
     
     while True:
         ws = None
@@ -434,7 +451,7 @@ def p2pquake_websocket_thread():
             logger.info("[P2P] 正在连接: %s", P2P_WS_URL)
             ws = create_connection(P2P_WS_URL, timeout=30)
             logger.info("[P2P] 连接成功")
-            backoff = 10
+            backoff = 30
             
             if not ws_status["connected"]:
                 backup_status["active"] = True
@@ -511,7 +528,16 @@ def p2pquake_websocket_thread():
         except Exception as e:
             if backup_status.get("active") and backup_status.get("source") == "P2P":
                 backup_status["active"] = False
+            
+            err_str = str(e)
+            # 检测 Cloudflare 429 限流，尊重 Retry-After
+            retry_after = None
+            if "429" in err_str or "1015" in err_str:
+                logger.warning("[P2P] 被 Cloudflare 限流 (429)，延长等待时间")
+                backoff = max(backoff * 3, 60)  # 限流时至少等 60 秒
+            
             logger.error("[P2P] 连接异常: %s", e)
+            logger.info("[P2P] 等待 %d 秒后重连...", backoff)
             time.sleep(backoff)
             backoff = min(backoff * 2, max_backoff)
         finally:
@@ -521,11 +547,48 @@ def p2pquake_websocket_thread():
                 except Exception:
                     pass
 
-threading.Thread(target=p2pquake_websocket_thread, daemon=True).start()
-
 # ==================== 3. 升级版分级控制面板 ====================
 app = FastAPI()
 
+@app.on_event("startup")
+def _start_background_threads():
+    """后台线程已移至 ws_server.py 独立进程运行"""
+    logger.info("monitor Web 面板已启动 (数据采集由 ws-server 进程负责)")
+
+# ==== ws_server.py 需要的 API ====
+from pydantic import BaseModel
+
+class WsStatusUpdate(BaseModel):
+    ws_connected: bool | None = None
+    ws_error: str | None = None
+    ws_reconnects: int | None = None
+    ws_last_data: str | None = None
+    last_event: str | None = None
+    last_connect: str | None = None
+    last_data: str | None = None
+    backup_active: bool | None = None
+    backup_source: str | None = None
+    last_check: str | None = None
+
+@app.post("/api/ws_status")
+def update_ws_status(data: WsStatusUpdate):
+    """ws_server 通过此接口更新共享状态"""
+    d = data.model_dump(exclude_none=True)
+    key_map = {"ws_connected": "connected", "ws_error": "error", "ws_reconnects": "reconnect_count"}
+    for k, v in d.items():
+        mapped = key_map.get(k, k)
+        if mapped in ws_status:
+            ws_status[mapped] = v
+        elif mapped in backup_status:
+            backup_status[mapped] = v
+    return {"ok": True}
+
+@app.get("/api/config")
+def api_config():
+    """ws_server 通过此接口读取监控配置"""
+    return load_config()
+
+# ==== 原有 API ====
 @app.get("/api/status")
 def api_status():
     return {

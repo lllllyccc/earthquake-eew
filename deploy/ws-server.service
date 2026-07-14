@@ -1,0 +1,17 @@
+[Unit]
+Description=Earthquake EEW WebSocket Data Collector
+After=network-online.target earthquake-eew.service
+Wants=network-online.target earthquake-eew.service
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/earthquake-eew
+ExecStart=/home/ubuntu/earthquake-eew/venv/bin/python3 /home/ubuntu/earthquake-eew/ws_server.py
+Restart=always
+RestartSec=10
+StandardOutput=append:/home/ubuntu/earthquake-eew/ws_server.log
+StandardError=append:/home/ubuntu/earthquake-eew/ws_server.log
+
+[Install]
+WantedBy=multi-user.target
