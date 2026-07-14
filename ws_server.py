@@ -155,7 +155,8 @@ def wolfx_loop():
             ws = create_connection(WS_URL, timeout=30, header={"User-Agent": "Mozilla/5.0"})
             ws.sock.settimeout(75)
             reconnect_count += 1
-            SharedState.update_status({"ws_connected": True, "ws_error": None, "ws_reconnects": reconnect_count, "last_connect": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+            _wolfx_status.update({"ws_connected": True, "ws_error": "", "ws_reconnects": reconnect_count})
+            SharedState.update_status({"ws_connected": True, "ws_error": "", "ws_reconnects": reconnect_count, "last_connect": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
             log_ws_event("INFO", "连接成功 (第{}次)".format(reconnect_count))
             logger.info("wolfx 连接成功 (第%d次)", reconnect_count)
             
@@ -186,6 +187,7 @@ def wolfx_loop():
                     pass
                     
         except Exception as e:
+            _wolfx_status.update({"ws_connected": False, "ws_error": str(e)[:200]})
             SharedState.update_status({"ws_connected": False, "ws_error": str(e)[:200]})
             log_ws_event("ERROR", "连接异常: {}: {}".format(type(e).__name__, e))
             logger.error("wolfx 异常: %s\n%s", e, traceback.format_exc())
@@ -257,8 +259,17 @@ def usgs_loop():
             logger.error("[USGS] 异常: %s", e)
 
 # ==== 启动 ====
+_wolfx_status = {"ws_connected": False, "ws_error": "", "ws_reconnects": 0}  # 供心跳线程读取
+
+def status_heartbeat():
+    """每30秒向monitor同步一次wolfx连接状态，防止monitor重启后状态丢失"""
+    while True:
+        time.sleep(30)
+        SharedState.update_status(dict(_wolfx_status))
+
 if __name__ == "__main__":
     logger.info("=== ws_server 启动 ===")
     threading.Thread(target=p2p_loop, daemon=True, name="p2p-backup").start()
     threading.Thread(target=usgs_loop, daemon=True, name="usgs-backup").start()
+    threading.Thread(target=status_heartbeat, daemon=True, name="status-hb").start()
     wolfx_loop()
