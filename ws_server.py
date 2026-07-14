@@ -172,6 +172,10 @@ def wolfx_loop():
                     raise Exception("Server closed connection")
                 
                 if "heartbeat" in result:
+                    try:
+                        ws.send("ping")
+                    except Exception:
+                        pass
                     continue
                 
                 SharedState.update_status({"last_data": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
