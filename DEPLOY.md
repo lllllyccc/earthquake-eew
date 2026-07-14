@@ -3,28 +3,32 @@
 ## Architecture Overview
 
 ```
-                          ┌─────────────────────────────────────┐
-                          │          Data Sources (Triple)       │
-                          ├─────────────┬───────────┬───────────┤
-                          │ Primary     │ Backup 1  │ Backup 2  │
-                          │ wolfx.jp    │ P2P       │ USGS      │
-                          │ WebSocket   │ WebSocket │ Polling   │
-                          └──────┬──────┴─────┬─────┴─────┬─────┘
-                                 │            │           │
-                                 ▼            ▼           ▼
-                          ┌─────────────────────────────────────┐
-                          │        earthquake-eew (FastAPI)      │
-                          │  · Receive/merge multi-source EEW    │
-                          │  · Calculate estimated intensity     │
-                          │  · Push alerts via Bark              │
-                          │  · Web panel (port 8090)             │
-                          └──────────────────┬──────────────────┘
-                                             │
-                          ┌──────────────────┴──────────────────┐
-                          │        status-reporter (Health)      │
-                          │  · Check every 5 minutes             │
-                          │  · Alert after 90min anomaly         │
-                          └─────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│                        ws_server.py                             │
+│  (Standalone WebSocket Data Collector)                          │
+│  · wolfx.jp WebSocket (primary)                                │
+│  · P2P Earthquake WebSocket (backup)                           │
+│  · USGS Polling (backup)                                       │
+│  · Heartbeat ping response per wolfx docs                      │
+│  · ws.sock.settimeout(75) to avoid client bug                  │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │ HTTP POST /api/ws_status
+                           ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                    earthquake-eew (FastAPI)                      │
+│  · Web panel (port 8090)                                       │
+│  · Strategy management & intensity calculation                 │
+│  · Bark push notifications                                     │
+│  · Map, logs, connection logs                                  │
+│  · /api/ws_status receives data from ws_server                 │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │
+┌──────────────────────────┴──────────────────────────────────────┐
+│                  status-reporter (Health Check)                  │
+│  · Check every 5 minutes                                       │
+│  · Alert after 90min anomaly                                   │
+│  · Weak notification (single sound)                            │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
 ## Server Info
@@ -34,6 +38,14 @@
 - Python venv: `/home/ubuntu/earthquake-eew/venv/`
 - Web panel: `http://server-ip:8090`
 - Port configurable via `EEW_PORT` env var
+
+## Services
+
+| Service | Description | systemd |
+|---------|-------------|---------|
+| earthquake-eew | FastAPI web panel + alert engine | earthquake-eew.service |
+| ws-server | WebSocket data collector (wolfx/P2P/USGS) | ws-server.service |
+| status-reporter | Health monitor, 5min check, 90min alert | status-reporter.service |
 
 ## Data Sources
 
@@ -47,45 +59,26 @@
 - Primary connected → Backup standby
 - Primary disconnected → Backup activates immediately
 - Primary recovered → Auto-switch back
-- Backoff: 1s → 2s → 4s → ... → 30s
+- P2P backoff: 30s → 600s (Cloudflare 429 handling)
 
 ## File Structure
 
 ```
 earthquake-eew/
-├── monitor.py              # Main (FastAPI + WebSocket + backups)
+├── monitor.py              # FastAPI web panel + alert engine
+├── ws_server.py            # Standalone WebSocket data collector
 ├── status_reporter.py      # Health monitor
 ├── requirements.txt        # Python dependencies
 ├── push.bat                # Windows push script
 ├── deploy/
 │   ├── start.sh            # Startup (auto-cleans port conflicts)
 │   ├── earthquake-eew.service
+│   ├── ws-server.service
 │   └── status-reporter.service
 ├── .github/workflows/
 │   └── deploy.yml          # GitHub Actions auto-deploy
 └── DEPLOY.md               # This document
 ```
-
-## Services
-
-### earthquake-eew (Main)
-
-- Receives earthquake data from 3 sources
-- Auto-switches data sources on failure
-- Calculates estimated intensity per strategy
-- Pushes alerts via Bark
-- Web panel with real-time dashboard
-- Logs earthquake events and WebSocket connections
-
-Startup: `start.sh` → auto-kills port conflicts → starts uvicorn
-
-### status-reporter (Health Check)
-
-- Checks every 5 minutes
-- Monitors: port alive → API reachable → WebSocket connected → data freshness
-- Alerts only after 90 minutes of continuous anomaly
-- Weak notification (single sound, no call)
-- Normal status not pushed, only logged
 
 ## Web Panel
 
@@ -103,20 +96,25 @@ Startup: `start.sh` → auto-kills port conflicts → starts uvicorn
 |----------|--------|-------------|
 | `/api/status` | GET | Server status, data sources, CPU/memory |
 | `/api/map_data` | GET | Device locations and earthquake events |
+| `/api/config` | GET | Monitoring strategies (used by ws_server) |
+| `/api/ws_status` | POST | WebSocket status sync (used by ws_server) |
 
 ## Common Commands
 
 ```bash
 # Service status
 sudo systemctl status earthquake-eew
+sudo systemctl status ws-server
 sudo systemctl status status-reporter
 
 # Restart services
 sudo systemctl restart earthquake-eew
+sudo systemctl restart ws-server
 sudo systemctl restart status-reporter
 
 # View logs
 journalctl -u earthquake-eew -f
+journalctl -u ws-server -f
 journalctl -u status-reporter -f
 
 # Check WebSocket status
@@ -125,8 +123,8 @@ curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
 # View connection logs
 tail -20 ~/earthquake-eew/ws_connection.log
 
-# View health check logs
-tail -20 ~/earthquake-eew/status_reporter.log
+# View ws_server logs
+tail -20 ~/earthquake-eew/ws_server.log
 
 # Check port usage
 sudo lsof -i :8090
@@ -159,7 +157,7 @@ Push to main branch triggers:
 2. `git pull origin main`
 3. `pip install -r requirements.txt`
 4. Copy systemd files and reload
-5. Restart both services
+5. Restart all three services
 
 Required Secrets:
 
@@ -178,4 +176,5 @@ Required Secrets:
 - `start.sh` auto-cleans port conflicts on startup
 - Map uses Gaode tiles, stable in China
 - Web panel has no auth, restrict port 8090 via firewall
-- WebSocket recv timeout set to infinite to avoid disconnection on no data
+- WebSocket uses `ws.sock.settimeout(75)` to avoid websocket-client CLOSE frame bug
+- Earthquake list data (cenc_eqlist/jma_eqlist) only logs, does not trigger alerts

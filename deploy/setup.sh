@@ -34,14 +34,17 @@ mkdir -p ~/earthquake-eew
 # 6. 安装 systemd 服务
 echo ">>> 安装 systemd 服务..."
 sudo cp deploy/earthquake-eew.service /etc/systemd/system/
+sudo cp deploy/ws-server.service /etc/systemd/system/
 sudo cp deploy/status-reporter.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable earthquake-eew status-reporter
+sudo systemctl enable earthquake-eew ws-server status-reporter
 sudo systemctl start earthquake-eew
+sudo systemctl start ws-server
 sudo systemctl start status-reporter
 
 echo "=== 部署完成 ==="
 echo "预警服务: sudo systemctl status earthquake-eew"
-echo "状态报告: sudo systemctl status status-reporter"
+echo "数据采集: sudo systemctl status ws-server"
+echo "健康检测: sudo systemctl status status-reporter"
 echo "查看日志: journalctl -u earthquake-eew -f"
 echo "控制面板: http://$(hostname -I | awk '{print $1}'):8090"

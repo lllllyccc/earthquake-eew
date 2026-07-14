@@ -3,28 +3,32 @@
 ## 架构概览
 
 ```
-                          ┌─────────────────────────────────────┐
-                          │          数据源 (三重冗余)            │
-                          ├─────────────┬───────────┬───────────┤
-                          │ 主源        │ 备用1     │ 备用2     │
-                          │ wolfx.jp    │ P2P       │ USGS      │
-                          │ WebSocket   │ WebSocket │ 轮询      │
-                          └──────┬──────┴─────┬─────┴─────┬─────┘
-                                 │            │           │
-                                 ▼            ▼           ▼
-                          ┌─────────────────────────────────────┐
-                          │        earthquake-eew (FastAPI)      │
-                          │  · 接收/合并多源地震数据              │
-                          │  · 计算预估烈度                      │
-                          │  · Bark 推送预警                     │
-                          │  · Web 控制面板 (端口 8090)          │
-                          └──────────────────┬──────────────────┘
-                                             │
-                          ┌──────────────────┴──────────────────┐
-                          │        status-reporter (健康检测)     │
-                          │  · 每 5 分钟检测一次                  │
-                          │  · 异常持续 90 分钟才告警             │
-                          └─────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│                        ws_server.py                             │
+│  (独立 WebSocket 数据采集进程)                                   │
+│  · wolfx.jp WebSocket (主源)                                    │
+│  · P2P 地震情报 WebSocket (备用)                                │
+│  · USGS 轮询 (备用)                                             │
+│  · 按 wolfx 文档回复心跳 ping                                   │
+│  · ws.sock.settimeout(75) 绕过客户端库 bug                      │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │ HTTP POST /api/ws_status
+                           ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                    earthquake-eew (FastAPI)                      │
+│  · Web 控制面板 (端口 8090)                                     │
+│  · 策略管理与烈度计算                                           │
+│  · Bark 推送预警                                               │
+│  · 地图、日志、连接日志                                         │
+│  · /api/ws_status 接收 ws_server 状态                          │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │
+┌──────────────────────────┴──────────────────────────────────────┐
+│                  status-reporter (健康检测)                      │
+│  · 每 5 分钟检测一次                                            │
+│  · 异常持续 90 分钟才告警                                       │
+│  · 弱提醒 (只响一声)                                            │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
 ## 服务器信息
@@ -34,6 +38,14 @@
 - Python 虚拟环境: `/home/ubuntu/earthquake-eew/venv/`
 - Web 面板: `http://服务器IP:8090`
 - 端口可通过环境变量 `EEW_PORT` 修改
+
+## 服务列表
+
+| 服务 | 说明 | systemd |
+|------|------|---------|
+| earthquake-eew | FastAPI Web 面板 + 预警引擎 | earthquake-eew.service |
+| ws-server | WebSocket 数据采集 (wolfx/P2P/USGS) | ws-server.service |
+| status-reporter | 健康检测，5分钟检查，90分钟告警 | status-reporter.service |
 
 ## 数据源配置
 
@@ -47,45 +59,26 @@
 - 主源连接 → 备用源待命
 - 主源断开 → 立即激活备用源
 - 主源恢复 → 自动切回
-- 退避策略：1s → 2s → 4s → ... → 30s
+- P2P 退避：30s → 600s（Cloudflare 429 处理）
 
 ## 文件结构
 
 ```
 earthquake-eew/
-├── monitor.py              # 主程序 (FastAPI + WebSocket + 备用源)
+├── monitor.py              # FastAPI Web 面板 + 预警引擎
+├── ws_server.py            # 独立 WebSocket 数据采集进程
 ├── status_reporter.py      # 健康检测守护进程
 ├── requirements.txt        # Python 依赖
 ├── push.bat                # Windows 一键推送脚本
 ├── deploy/
 │   ├── start.sh            # 启动脚本 (自动清理端口冲突)
 │   ├── earthquake-eew.service    # 主服务 systemd 配置
+│   ├── ws-server.service         # 数据采集 systemd 配置
 │   └── status-reporter.service   # 健康检测 systemd 配置
 ├── .github/workflows/
 │   └── deploy.yml          # GitHub Actions 自动部署
 └── DEPLOY_CN.md            # 本文档
 ```
-
-## 服务说明
-
-### earthquake-eew (主服务)
-
-- 接收三个数据源的地震预警数据
-- 自动切换数据源（主源断开时）
-- 计算各监控策略的预估烈度
-- 通过 Bark 推送预警通知
-- 提供 Web 控制面板（仪表盘实时刷新）
-- 记录地震事件和 WebSocket 连接日志
-
-启动流程: `start.sh` → 自动杀占用端口的旧进程 → 启动 uvicorn
-
-### status-reporter (健康检测)
-
-- 每 5 分钟检测一次服务状态
-- 检测项: 端口存活 → API 可达 → WebSocket 连接 → 数据时效性
-- 异常持续 90 分钟后才推送告警（避免频繁打扰）
-- 告警使用弱提醒（只响一声，不持续呼叫）
-- 正常状态不推送，只记录日志
 
 ## Web 面板功能
 
@@ -103,20 +96,25 @@ earthquake-eew/
 |------|------|------|
 | `/api/status` | GET | 返回服务状态、数据源状态、CPU/内存 |
 | `/api/map_data` | GET | 返回设备位置和地震事件列表 |
+| `/api/config` | GET | 返回监控策略 (ws_server 调用) |
+| `/api/ws_status` | POST | WebSocket 状态同步 (ws_server 调用) |
 
 ## 常用运维命令
 
 ```bash
 # 查看服务状态
 sudo systemctl status earthquake-eew
+sudo systemctl status ws-server
 sudo systemctl status status-reporter
 
 # 重启服务
 sudo systemctl restart earthquake-eew
+sudo systemctl restart ws-server
 sudo systemctl restart status-reporter
 
 # 查看实时日志
 journalctl -u earthquake-eew -f
+journalctl -u ws-server -f
 journalctl -u status-reporter -f
 
 # 查看 WebSocket 状态
@@ -125,8 +123,8 @@ curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
 # 查看连接日志
 tail -20 ~/earthquake-eew/ws_connection.log
 
-# 查看健康检测日志
-tail -20 ~/earthquake-eew/status_reporter.log
+# 查看 ws_server 日志
+tail -20 ~/earthquake-eew/ws_server.log
 
 # 检查端口占用
 sudo lsof -i :8090
@@ -159,7 +157,7 @@ push 到 main 分支后自动执行:
 2. `git pull origin main`
 3. `pip install -r requirements.txt`
 4. 复制 systemd 服务文件并 reload
-5. 重启两个服务
+5. 重启三个服务
 
 需要配置的 Secrets:
 
@@ -178,4 +176,5 @@ push 到 main 分支后自动执行:
 - `start.sh` 会在每次启动时自动清理端口冲突，无需手动 kill
 - 地图使用高德瓦片，国内访问稳定
 - Web 面板无认证，建议通过防火墙限制 8090 端口访问
-- WebSocket recv 超时设为无限等待，避免无数据时断开
+- WebSocket 使用 `ws.sock.settimeout(75)` 绕过 websocket-client 的 CLOSE frame bug
+- 地震列表数据 (cenc_eqlist/jma_eqlist) 仅记录日志，不触发预警推送

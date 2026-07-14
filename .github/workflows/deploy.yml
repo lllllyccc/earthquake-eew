@@ -27,11 +27,13 @@ jobs:
             echo ">>> 更新 systemd 服务文件..."
             chmod +x deploy/start.sh
             sudo cp deploy/earthquake-eew.service /etc/systemd/system/
+            sudo cp deploy/ws-server.service /etc/systemd/system/
             sudo cp deploy/status-reporter.service /etc/systemd/system/
             sudo systemctl daemon-reload
 
             echo ">>> 重启服务..."
             sudo systemctl restart earthquake-eew
+            sudo systemctl restart ws-server
             sudo systemctl restart status-reporter
 
             echo ">>> 部署完成"
