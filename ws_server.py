@@ -98,6 +98,8 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         return False
 
 # ==== 日志写入 ====
+EVENT_LOG_PATH = os.path.expanduser("~/earthquake-eew/earthquake_events.json")
+
 def log_ws_event(level, message):
     try:
         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -111,6 +113,28 @@ def log_ws_event(level, message):
                 f.writelines(lines[-500:])
     except Exception:
         pass
+
+def log_earthquake_event(event_data, results):
+    try:
+        events = []
+        if os.path.exists(EVENT_LOG_PATH):
+            with open(EVENT_LOG_PATH, "r", encoding="utf-8") as f:
+                events = json.load(f)
+        event = {
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "source": event_data.get("api", "unknown"),
+            "location": event_data.get("HypoCenter", event_data.get("Location", "未知")),
+            "magnitude": event_data.get("Magnitude", event_data.get("Mag", 0)),
+            "latitude": event_data.get("Latitude", 0),
+            "longitude": event_data.get("Longitude", 0),
+            "results": results
+        }
+        events.append(event)
+        events = events[-500:]
+        with open(EVENT_LOG_PATH, "w", encoding="utf-8") as f:
+            json.dump(events, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        logger.error("记录地震事件失败: %s", e)
 
 # ==== 地震事件处理 ====
 processed_events = set()
@@ -141,7 +165,8 @@ def process_event(event_data):
                 trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth)
         
         SharedState.update_status({"last_event": "{} M{}".format(eq_loc, mag)})
-
+        log_earthquake_event(event_data, event_results)
+    
     return event_results
 
 # ==== 主 wolfx WebSocket 循环 ====
