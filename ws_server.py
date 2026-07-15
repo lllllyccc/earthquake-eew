@@ -234,6 +234,7 @@ def p2p_loop():
         try:
             logger.info("[P2P] 正在连接: %s", P2P_URL)
             ws = create_connection(P2P_URL, timeout=30)
+            ws.sock.settimeout(300)  # 5分钟读超时，避免create_connection的30s导致频繁重连
             logger.info("[P2P] 连接成功")
             backoff = 30
             SharedState.update_status({"backup_active": True, "backup_source": "P2P", "last_check": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
