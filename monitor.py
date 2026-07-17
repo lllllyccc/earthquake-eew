@@ -630,15 +630,16 @@ def index():
             <div class="strategy-header" onclick="toggleStrategy({c['id']})">
                 <div>
                     <div class="strategy-name">{safe_name}</div>
-                    <div class="strategy-meta">烈度 {c['MIN_INTENSITY']} - {c['MAX_INTENSITY']} · {'防空警报' if c['SOUND_TYPE']=='alarm' else '电子音' if c['SOUND_TYPE']=='electronic' else '普通通知'} · {'持续呼叫' if c['CALL_DURATION']=='1' else '单次提醒'}</div>
+                    <div class="strategy-meta">烈度 {c['MIN_INTENSITY']} – {c['MAX_INTENSITY']} · {'防空警报' if c['SOUND_TYPE']=='alarm' else '电子音' if c['SOUND_TYPE']=='electronic' else '普通通知'} · {'持续呼叫' if c['CALL_DURATION']=='1' else '单次提醒'}</div>
                 </div>
                 <div class="strategy-actions">
-                    <a href="/test/{c['id']}" class="btn-test" onclick="event.stopPropagation()">测试</a>
-                    <a href="/delete/{c['id']}" class="btn-del" onclick="event.stopPropagation(); return confirm('确定删除？')">删除</a>
-                    <span id="chevron-{c['id']}" class="chevron">▼</span>
+                    <a href="/test/{c['id']}" class="btn btn-test" onclick="event.stopPropagation()">测试</a>
+                    <a href="/delete/{c['id']}" class="btn btn-danger" onclick="event.stopPropagation(); return confirm('确定删除？')">删除</a>
+                    <span id="chevron-{c['id']}" class="chevron">▾</span>
                 </div>
             </div>
             <div id="strategy-{c['id']}" class="strategy-body">
+                <div>
                 <form action="/update/{c['id']}" method="post">
                     <div class="form-row">
                         <div class="form-group"><label>纬度</label><input type="number" step="0.0001" name="lat" value="{c['MY_LAT']}" required></div>
@@ -666,8 +667,9 @@ def index():
                             </select>
                         </div>
                     </div>
-                    <button type="submit" class="btn-save">保存修改</button>
+                    <button type="submit" class="btn btn-primary" style="padding:10px 20px;">保存修改</button>
                 </form>
+                </div>
             </div>
         </div>
         """
@@ -677,80 +679,218 @@ def index():
     <html lang="zh-CN">
     <head>
         <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>地震预警控制台</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+        <title>控制台 — 地震预警</title>
         <style>
-            * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; background: #faf8f5; color: #2d2a26; min-height: 100vh; line-height: 1.6; animation: fadeIn 0.6s ease-out; }}
-            @keyframes fadeIn {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
-            
-            nav {{ background: #faf8f5; box-shadow: 0 1px 2px rgba(0,0,0,0.04); padding: 0 24px; position: sticky; top: 0; z-index: 100; }}
-            .nav-inner {{ max-width: 800px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 64px; }}
-            .nav-brand {{ font-size: 18px; font-weight: 400; color: #c53030; display: flex; align-items: center; gap: 10px; letter-spacing: 2px; }}
-            .nav-links {{ display: flex; gap: 10px; }}
-            .nav-link {{ padding: 8px 18px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 400; color: #8a7e74; transition: all 0.4s ease-out; }}
-            .nav-link:hover {{ background: #f5f0ea; color: #2d2a26; }}
-            .nav-link.active {{ background: #c53030; color: white; font-weight: 500; }}
-            
-            .main {{ max-width: 800px; margin: 0 auto; padding: 32px 24px; }}
-            
-            .dashboard {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 32px; }}
-            .stat-card {{ background: white; border-radius: 12px; padding: 24px; border: 1px solid #e8e0d8; box-shadow: 0 1px 3px rgba(0,0,0,0.04); transition: box-shadow 0.4s ease-out; }}
-            .stat-card:hover {{ box-shadow: 0 2px 8px rgba(0,0,0,0.06); }}
-            .stat-icon {{ width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 18px; margin-bottom: 12px; }}
-            .stat-icon.green {{ background: #e8f0e4; }}
-            .stat-icon.blue {{ background: #e4eae8; }}
-            .stat-icon.orange {{ background: #f0e4d0; }}
-            .stat-icon.red {{ background: #f0e0e0; }}
-            .stat-value {{ font-size: 18px; font-weight: 600; color: #2d2a26; margin-bottom: 4px; }}
-            .stat-label {{ font-size: 13px; color: #a89e94; }}
-            
+            :root {{
+                --blue: #007AFF; --red: #FF3B30; --orange: #FF9500;
+                --green: #34C759; --teal: #5AC8FA; --indigo: #5856D6;
+                --gray: #8E8E93; --gray2: #AEAEB2; --gray3: #C7C7CC;
+                --gray4: #D1D1D6; --gray5: #E5E5EA; --gray6: #F2F2F7;
+                --bg: #F2F2F7; --bg-card: #FFFFFF;
+                --text: #000000; --text2: rgba(60,60,67,0.6); --text3: rgba(60,60,67,0.3);
+                --sep: rgba(60,60,67,0.12);
+                --shadow-sm: 0 1px 3px rgba(0,0,0,0.04);
+                --shadow-md: 0 4px 14px rgba(0,0,0,0.08);
+                --shadow-lg: 0 8px 30px rgba(0,0,0,0.12);
+                --radius-sm: 8px; --radius-md: 12px; --radius-lg: 16px; --radius-xl: 20px;
+            }}
+            *, *::before, *::after {{ margin: 0; padding: 0; box-sizing: border-box; }}
+            html {{ font: 100%/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }}
+            body {{ background: var(--bg); color: var(--text); min-height: 100vh; }}
+
+            /* ── Navigation · Frosted Glass ── */
+            nav {{
+                position: sticky; top: 0; z-index: 100;
+                background: rgba(242,242,247,0.72);
+                backdrop-filter: blur(20px) saturate(180%);
+                -webkit-backdrop-filter: blur(20px) saturate(180%);
+                border-bottom: 0.5px solid var(--sep);
+            }}
+            .nav-inner {{
+                max-width: 860px; margin: 0 auto; padding: 0 24px;
+                display: flex; align-items: center; justify-content: space-between;
+                height: 52px;
+            }}
+            .nav-brand {{
+                font-size: 17px; font-weight: 590; letter-spacing: -0.02em;
+                color: var(--red); display: flex; align-items: center; gap: 6px;
+            }}
+            .nav-brand .dot {{ width: 8px; height: 8px; border-radius: 50%; background: var(--red); }}
+            .nav-links {{ display: flex; gap: 2px; }}
+            .nav-link {{
+                padding: 6px 14px; border-radius: 7px; text-decoration: none;
+                font-size: 14px; font-weight: 450; color: var(--text2);
+                transition: background 0.2s ease;
+            }}
+            .nav-link:hover {{ background: rgba(0,0,0,0.04); color: var(--text); }}
+            .nav-link.active {{ background: rgba(0,0,0,0.08); color: var(--text); font-weight: 510; }}
+
+            /* ── Layout ── */
+            .main {{ max-width: 860px; margin: 0 auto; padding: 28px 24px 48px; }}
+
+            /* ── Status Grid ── */
+            .dashboard {{
+                display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+                margin-bottom: 32px;
+            }}
+            .stat-card {{
+                background: var(--bg-card); border-radius: var(--radius-lg);
+                padding: 18px 16px; box-shadow: var(--shadow-sm);
+                transition: box-shadow 0.3s cubic-bezier(0.25,0.1,0.25,1), transform 0.15s ease;
+            }}
+            .stat-card:hover {{ box-shadow: var(--shadow-md); transform: translateY(-1px); }}
+            .stat-icon {{
+                width: 32px; height: 32px; border-radius: 8px;
+                display: flex; align-items: center; justify-content: center;
+                font-size: 16px; margin-bottom: 10px;
+            }}
+            .stat-icon.green  {{ background: rgba(52,199,89,0.12); }}
+            .stat-icon.blue   {{ background: rgba(0,122,255,0.10); }}
+            .stat-icon.orange {{ background: rgba(255,149,0,0.12); }}
+            .stat-icon.red    {{ background: rgba(255,59,48,0.10); }}
+            .stat-value {{
+                font-size: 20px; font-weight: 590; letter-spacing: -0.01em;
+                color: var(--text); margin-bottom: 2px; line-height: 1.2;
+            }}
+            .stat-label {{ font-size: 12px; font-weight: 450; color: var(--text2); }}
+
+            /* ── Section ── */
             .section {{ margin-bottom: 32px; }}
-            .section-header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }}
-            .section-title {{ font-size: 16px; font-weight: 500; color: #2d2a26; }}
-            
-            .strategy-card {{ background: white; border: 1px solid #e8e0d8; border-radius: 12px; margin-bottom: 16px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.04); transition: box-shadow 0.4s ease-out; }}
-            .strategy-card:hover {{ box-shadow: 0 2px 8px rgba(0,0,0,0.06); }}
-            .strategy-header {{ padding: 24px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; transition: background 0.4s ease-out; }}
-            .strategy-header:hover {{ background: #faf8f5; }}
-            .strategy-name {{ font-weight: 500; font-size: 14px; color: #2d2a26; }}
-            .strategy-meta {{ font-size: 13px; color: #a89e94; margin-top: 6px; }}
-            .strategy-actions {{ display: flex; gap: 10px; }}
-            .strategy-actions a {{ padding: 6px 14px; border-radius: 6px; font-size: 12px; font-weight: 500; text-decoration: none; transition: all 0.4s ease-out; }}
-            .btn-test {{ background: #f5efe6; color: #8b6914; }}
-            .btn-test:hover {{ background: #ece3d4; }}
-            .btn-del {{ background: #f5e6e6; color: #991b1b; }}
-            .btn-del:hover {{ background: #ecd5d5; }}
-            .strategy-body {{ max-height: 0; opacity: 0; overflow: hidden; padding: 0 24px; border-top: 1px solid #f0ebe4; transition: max-height 0.5s ease-out, opacity 0.4s ease-out, padding 0.4s ease-out; }}
-            .strategy-body.open {{ max-height: 600px; opacity: 1; padding: 20px 24px 24px; }}
-            .strategy-body form {{ display: flex; flex-direction: column; gap: 16px; }}
-            .form-row {{ display: flex; gap: 16px; }}
-            .form-row > div {{ flex: 1; }}
-            .form-group label {{ display: block; font-size: 13px; font-weight: 500; color: #8a7e74; margin-bottom: 8px; }}
-            .form-group input, .form-group select {{ width: 100%; padding: 12px 16px; border: 1px solid #e8e0d8; border-radius: 8px; font-size: 14px; transition: border-color 0.4s ease-out, box-shadow 0.4s ease-out; background: white; }}
-            .form-group input:focus, .form-group select:focus {{ outline: none; border-color: #6b8e6b; box-shadow: 0 0 0 3px rgba(107,142,107,0.1); }}
-            .btn-save {{ padding: 12px 24px; background: #6b8e6b; color: white; border: none; border-radius: 8px; font-size: 14px; font-weight: 500; cursor: pointer; transition: background 0.4s ease-out; }}
-            .btn-save:hover {{ background: #5a7d5a; }}
-            
-            .add-card {{ background: white; border: 2px dashed #d4ccc4; border-radius: 12px; padding: 24px; text-align: center; cursor: pointer; transition: all 0.4s ease-out; }}
-            .add-card:hover {{ border-color: #6b8e6b; background: #faf8f5; }}
-            .add-card-text {{ color: #8a7e74; font-size: 14px; }}
-            .add-form {{ max-height: 0; opacity: 0; overflow: hidden; background: white; border: 1px solid #e8e0d8; border-radius: 12px; padding: 0 24px; transition: max-height 0.5s ease-out, opacity 0.4s ease-out, padding 0.4s ease-out; }}
-            .add-form.open {{ max-height: 800px; opacity: 1; padding: 24px; }}
-            
-            .badge {{ display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 500; }}
-            .badge-green {{ background: #e8f0e4; color: #3d5c3d; }}
-            .badge-red {{ background: #f5e6e6; color: #991b1b; }}
-            .badge-gray {{ background: #f0ebe4; color: #8a7e74; }}
-            
-            .chevron {{ transition: transform 0.4s ease-out; font-size: 12px; color: #a89e94; }}
+            .section-header {{
+                display: flex; align-items: center; justify-content: space-between;
+                margin-bottom: 16px;
+            }}
+            .section-title {{
+                font-size: 22px; font-weight: 590; letter-spacing: -0.02em;
+                color: var(--text); line-height: 1.2;
+            }}
+
+            /* ── Buttons ── */
+            .btn {{
+                display: inline-flex; align-items: center; justify-content: center;
+                padding: 8px 18px; border-radius: var(--radius-sm);
+                font-size: 14px; font-weight: 500; line-height: 1.4;
+                text-decoration: none; cursor: pointer; border: none;
+                transition: background 0.2s ease, transform 0.1s ease, opacity 0.2s ease;
+                -webkit-tap-highlight-color: transparent;
+            }}
+            .btn:active {{ transform: scale(0.97); transition: transform 0.08s ease; }}
+            .btn:hover {{ transition: background 0.2s ease; }}
+            .btn-primary {{ background: var(--blue); color: #fff; }}
+            .btn-primary:hover {{ opacity: 0.88; }}
+            .btn-ghost {{ background: rgba(0,0,0,0.04); color: var(--text); }}
+            .btn-ghost:hover {{ background: rgba(0,0,0,0.07); }}
+            .btn-danger {{ color: var(--red); }}
+            .btn-danger:hover {{ background: rgba(255,59,48,0.08); }}
+            .btn-test {{ color: var(--orange); }}
+            .btn-test:hover {{ background: rgba(255,149,0,0.08); }}
+
+            /* ── Strategy Card ── */
+            .strategy-card {{
+                background: var(--bg-card); border-radius: var(--radius-lg);
+                margin-bottom: 12px; overflow: hidden;
+                box-shadow: var(--shadow-sm);
+                transition: box-shadow 0.3s cubic-bezier(0.25,0.1,0.25,1);
+            }}
+            .strategy-card:hover {{ box-shadow: var(--shadow-md); }}
+            .strategy-header {{
+                padding: 16px 20px; display: flex; align-items: center;
+                justify-content: space-between; cursor: pointer;
+                transition: background 0.15s ease;
+                -webkit-tap-highlight-color: transparent;
+            }}
+            .strategy-header:active {{ background: rgba(0,0,0,0.02); }}
+            .strategy-name {{
+                font-size: 15px; font-weight: 510; color: var(--text);
+                letter-spacing: -0.01em;
+            }}
+            .strategy-meta {{
+                font-size: 13px; font-weight: 400; color: var(--text2); margin-top: 2px;
+            }}
+            .strategy-actions {{ display: flex; align-items: center; gap: 6px; }}
+            .strategy-actions .btn {{ padding: 5px 12px; font-size: 13px; border-radius: 6px; }}
+            .chevron {{
+                font-size: 11px; color: var(--text3); margin-left: 4px;
+                transition: transform 0.35s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+                display: inline-flex; align-items: center;
+            }}
             .chevron.open {{ transform: rotate(180deg); }}
+            .strategy-body {{
+                display: grid;
+                grid-template-rows: 0fr;
+                opacity: 0;
+                transition: grid-template-rows 0.35s cubic-bezier(0.25, 0.46, 0.45, 0.94),
+                            opacity 0.25s ease;
+            }}
+            .strategy-body > div {{ overflow: hidden; }}
+            .strategy-body.open {{ grid-template-rows: 1fr; opacity: 1; }}
+            .strategy-body form {{ display: flex; flex-direction: column; gap: 14px; padding-top: 16px; border-top: 1px solid var(--sep); }}
+
+            /* ── Forms ── */
+            .form-row {{ display: flex; gap: 12px; }}
+            .form-row > div {{ flex: 1; }}
+            .form-group {{ }}
+            .form-group label {{
+                display: block; font-size: 13px; font-weight: 500; color: var(--text2);
+                margin-bottom: 6px; letter-spacing: -0.01em;
+            }}
+            .form-group input,
+            .form-group select {{
+                width: 100%; padding: 10px 14px;
+                border: 1px solid var(--gray4); border-radius: var(--radius-sm);
+                font-size: 15px; font-family: inherit; color: var(--text);
+                background: var(--bg-card);
+                transition: border-color 0.2s ease, box-shadow 0.2s ease;
+                -webkit-appearance: none; appearance: none;
+            }}
+            .form-group select {{
+                background-image: url("data:image/svg+xml,%3Csvg width='10' height='6' viewBox='0 0 10 6' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%238E8E93' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+                background-repeat: no-repeat; background-position: right 12px center;
+                padding-right: 32px;
+            }}
+            .form-group input:focus,
+            .form-group select:focus {{
+                outline: none; border-color: var(--blue);
+                box-shadow: 0 0 0 3px rgba(0,122,255,0.15);
+            }}
+            .form-group input::placeholder {{ color: var(--gray3); }}
+
+            /* ── Add Form ── */
+            .add-form {{
+                display: grid;
+                grid-template-rows: 0fr;
+                opacity: 0;
+                background: var(--bg-card); border-radius: var(--radius-lg);
+                box-shadow: var(--shadow-sm);
+                transition: grid-template-rows 0.4s cubic-bezier(0.25, 0.46, 0.45, 0.94),
+                            opacity 0.3s ease;
+            }}
+            .add-form > div {{ overflow: hidden; }}
+            .add-form.open {{ grid-template-rows: 1fr; opacity: 1; }}
+            .add-form form {{ padding: 20px; }}
+
+            /* ── Reduced Motion ── */
+            @media (prefers-reduced-motion: reduce) {{
+                *, *::before, *::after {{
+                    animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+                    transition-duration: 0.01ms !important;
+                }}
+            }}
+
+            /* ── Responsive ── */
+            @media (max-width: 640px) {{
+                .dashboard {{ grid-template-columns: repeat(2, 1fr); }}
+                .form-row {{ flex-direction: column; }}
+                .nav-inner {{ padding: 0 16px; }}
+                .nav-link {{ padding: 6px 10px; font-size: 13px; }}
+            }}
         </style>
     </head>
     <body>
         <nav>
             <div class="nav-inner">
-                <div class="nav-brand">🔴 地震预警</div>
+                <div class="nav-brand"><span class="dot"></span>地震预警</div>
                 <div class="nav-links">
                     <a href="/" class="nav-link active">控制台</a>
                     <a href="/map" class="nav-link">地图</a>
@@ -759,16 +899,16 @@ def index():
                 </div>
             </div>
         </nav>
-        
+
         <div class="main">
             <div class="dashboard">
                 <div class="stat-card">
                     <div class="stat-icon {'green' if ws_status['connected'] else ('orange' if backup_status.get('active') else 'red')}">🌐</div>
                     <div class="stat-value">{'wolfx.jp' if ws_status['connected'] else (backup_status.get('source', '备用') if backup_status.get('active') else '断开')}</div>
-                    <div class="stat-label">数据源状态</div>
+                    <div class="stat-label">数据源</div>
                 </div>
                 <div class="stat-card">
-                    <div class="stat-icon blue">📊</div>
+                    <div class="stat-icon blue">⟳</div>
                     <div class="stat-value">{ws_status.get('reconnect_count', 0)}</div>
                     <div class="stat-label">重连次数</div>
                 </div>
@@ -778,27 +918,28 @@ def index():
                     <div class="stat-label">监控策略</div>
                 </div>
                 <div class="stat-card">
-                    <div class="stat-icon green">📡</div>
-                    <div class="stat-value" style="font-size:14px; line-height:1.4;">{ws_status.get('last_event', '—')[:12] if ws_status.get('last_event') else '—'}</div>
-                    <div class="stat-label">最近预警</div>
+                    <div class="stat-icon green">⌬</div>
+                    <div class="stat-value" style="font-size:14px; line-height:1.3;">{ws_status.get('last_event', '—')[:14] if ws_status.get('last_event') else '—'}</div>
+                    <div class="stat-label">最近事件</div>
                 </div>
             </div>
-            
+
             <div class="section">
                 <div class="section-header">
                     <span class="section-title">监控策略</span>
-                    <button class="btn-save" onclick="toggleAddForm()" style="width:auto; padding:8px 16px; font-size:13px;">+ 添加策略</button>
+                    <button class="btn btn-primary" onclick="toggleAddForm()" style="padding:7px 16px; font-size:13px; border-radius:7px;">+ 添加</button>
                 </div>
-                
+
                 <div id="addForm" class="add-form">
+                    <div>
                     <form action="/add" method="post">
                         <div class="form-group">
                             <label>策略名称</label>
-                            <input type="text" name="name" placeholder="例如：成都 (微震轻感提醒)" required>
+                            <input type="text" name="name" placeholder="如：成都 (微震轻感提醒)" required>
                         </div>
                         <div class="form-row">
-                            <div class="form-group"><label>纬度</label><input type="number" step="0.0001" name="lat" required></div>
-                            <div class="form-group"><label>经度</label><input type="number" step="0.0001" name="lng" required></div>
+                            <div class="form-group"><label>纬度</label><input type="number" step="0.0001" name="lat" placeholder="30.5728" required></div>
+                            <div class="form-group"><label>经度</label><input type="number" step="0.0001" name="lng" placeholder="104.0668" required></div>
                         </div>
                         <div class="form-group">
                             <label>Bark PUSH URL</label>
@@ -811,11 +952,11 @@ def index():
                         <div class="form-row">
                             <div class="form-group">
                                 <label>警报声音</label>
-                            <select name="sound">
-                                <option value="alarm">防空警报</option>
-                                <option value="electronic">电子音</option>
-                                <option value="normal">普通通知</option>
-                            </select>
+                                <select name="sound">
+                                    <option value="alarm">防空警报</option>
+                                    <option value="electronic">电子音</option>
+                                    <option value="normal">普通通知</option>
+                                </select>
                             </div>
                             <div class="form-group">
                                 <label>持续呼叫</label>
@@ -825,17 +966,22 @@ def index():
                                 </select>
                             </div>
                         </div>
-                        <button type="submit" class="btn-save">确认添加</button>
+                        <button type="submit" class="btn btn-primary" style="width:100%; padding:12px;">确认添加</button>
                     </form>
+                    </div>
                 </div>
-                
+
                 {cards_html}
             </div>
         </div>
-        
+
         <script>
         function toggleAddForm() {{
-            document.getElementById('addForm').classList.toggle('open');
+            var el = document.getElementById('addForm');
+            el.classList.toggle('open');
+            if (el.classList.contains('open')) {{
+                el.querySelector('input[name="name"]').focus();
+            }}
         }}
         function toggleStrategy(id) {{
             var body = document.getElementById('strategy-' + id);
@@ -844,7 +990,7 @@ def index():
             chevron.classList.toggle('open');
         }}
         function updateDashboard() {{
-            fetch('/api/status').then(r => r.json()).then(data => {{
+            fetch('/api/status').then(function(r) {{ return r.json(); }}).then(function(data) {{
                 var cards = document.querySelectorAll('.stat-card');
                 if (cards.length >= 2) {{
                     var icon = cards[0].querySelector('.stat-icon');
@@ -861,7 +1007,7 @@ def index():
                     }}
                     cards[1].querySelector('.stat-value').textContent = data.ws_reconnects;
                 }}
-            }}).catch(e => {{}});
+            }}).catch(function() {{}});
         }}
         setInterval(updateDashboard, 10000);
         </script>
@@ -1010,10 +1156,10 @@ def view_logs(min_mag: float = 0, triggered_only: int = 0):
             results_html += f"""
             <div class="result-row">
                 <span class="result-name">{escape(r['strategy'])}</span>
-                <span>距离 {r['distance_km']}km</span>
-                <span>烈度 {r['local_intensity']}</span>
-                <span>倒计时 {r['countdown_s']}s</span>
-                <span>{status}</span>
+                <span style="color:var(--text2);">距离 {r['distance_km']}km</span>
+                <span style="color:var(--text2);">烈度 {r['local_intensity']}</span>
+                <span style="color:var(--text2);">倒计时 {r['countdown_s']}s</span>
+                <span class="{'result-status-true' if r['triggered'] else 'result-status-false'}">{'● 已触发' if r['triggered'] else '○ 未触发'}</span>
             </div>"""
         
         mag = ev.get("magnitude", 0)
@@ -1042,54 +1188,129 @@ def view_logs(min_mag: float = 0, triggered_only: int = 0):
 <html lang="zh-CN">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>预警日志 - 地震预警</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>预警日志 — 地震预警</title>
     <style>
-        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; background: #faf8f5; color: #2d2a26; min-height: 100vh; line-height: 1.6; animation: fadeIn 0.6s ease-out; }}
-        @keyframes fadeIn {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
-        nav {{ background: #faf8f5; box-shadow: 0 1px 2px rgba(0,0,0,0.04); padding: 0 24px; position: sticky; top: 0; z-index: 100; }}
-        .nav-inner {{ max-width: 800px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 64px; }}
-        .nav-brand {{ font-size: 18px; font-weight: 400; color: #c53030; display: flex; align-items: center; gap: 10px; letter-spacing: 2px; }}
-        .nav-links {{ display: flex; gap: 10px; }}
-        .nav-link {{ padding: 8px 18px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 400; color: #8a7e74; transition: all 0.4s ease-out; }}
-        .nav-link:hover {{ background: #f5f0ea; color: #2d2a26; }}
-        .nav-link.active {{ background: #c53030; color: white; font-weight: 500; }}
-        .main {{ max-width: 800px; margin: 0 auto; padding: 32px 24px; }}
-        .section-header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }}
-        .section-title {{ font-size: 16px; font-weight: 500; color: #2d2a26; }}
-        .filter-bar {{ display: flex; gap: 16px; align-items: center; background: white; padding: 16px 20px; border-radius: 12px; border: 1px solid #e8e0d8; margin-bottom: 24px; flex-wrap: wrap; }}
-        .filter-bar label {{ font-size: 13px; color: #8a7e74; }}
-        .filter-bar input, .filter-bar select {{ padding: 10px 14px; border: 1px solid #e8e0d8; border-radius: 8px; font-size: 14px; background: white; transition: border-color 0.4s ease-out; }}
-        .filter-bar input:focus, .filter-bar select:focus {{ outline: none; border-color: #6b8e6b; }}
-        .btn {{ padding: 10px 18px; border-radius: 8px; font-size: 13px; font-weight: 500; text-decoration: none; cursor: pointer; border: none; transition: all 0.4s ease-out; }}
-        .btn-primary {{ background: #6b8e6b; color: white; }}
-        .btn-primary:hover {{ background: #5a7d5a; }}
-        .btn-ghost {{ background: #f0ebe4; color: #8a7e74; }}
-        .btn-ghost:hover {{ background: #e8e0d8; }}
-        .event-card {{ background: white; border: 1px solid #e8e0d8; border-radius: 12px; padding: 24px; margin-bottom: 16px; transition: box-shadow 0.4s ease-out; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }}
-        .event-card:hover {{ box-shadow: 0 2px 8px rgba(0,0,0,0.06); }}
-        .card-triggered {{ border-left: 4px solid #c53030; }}
-        .card-normal {{ border-left: 4px solid #e8e0d8; }}
-        .event-header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }}
-        .event-loc {{ font-size: 15px; font-weight: 500; color: #2d2a26; margin-left: 10px; }}
-        .event-time {{ color: #a89e94; font-size: 13px; }}
-        .event-meta {{ color: #a89e94; font-size: 12px; margin-bottom: 14px; }}
-        .mag-major {{ background: #c53030; color: white; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 13px; }}
-        .mag-moderate {{ background: #c49a3c; color: white; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 13px; }}
-        .mag-minor {{ background: #a89e94; color: white; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 13px; }}
-        .results-box {{ background: #faf8f5; border-radius: 8px; padding: 16px; }}
-        .result-row {{ display: flex; gap: 20px; padding: 12px 0; border-bottom: 1px solid #e8e0d8; font-size: 13px; flex-wrap: wrap; align-items: center; }}
+        :root {{
+            --blue: #007AFF; --red: #FF3B30; --orange: #FF9500;
+            --green: #34C759; --gray: #8E8E93; --gray4: #D1D1D6; --gray5: #E5E5EA; --gray6: #F2F2F7;
+            --bg: #F2F2F7; --bg-card: #FFFFFF;
+            --text: #000000; --text2: rgba(60,60,67,0.6); --text3: rgba(60,60,67,0.3);
+            --sep: rgba(60,60,67,0.12);
+            --shadow-sm: 0 1px 3px rgba(0,0,0,0.04);
+            --shadow-md: 0 4px 14px rgba(0,0,0,0.08);
+            --radius-sm: 8px; --radius-md: 12px; --radius-lg: 16px;
+        }}
+        *, *::before, *::after {{ margin: 0; padding: 0; box-sizing: border-box; }}
+        html {{ font: 100%/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }}
+        body {{ background: var(--bg); color: var(--text); min-height: 100vh; }}
+
+        nav {{
+            position: sticky; top: 0; z-index: 100;
+            background: rgba(242,242,247,0.72);
+            backdrop-filter: blur(20px) saturate(180%);
+            -webkit-backdrop-filter: blur(20px) saturate(180%);
+            border-bottom: 0.5px solid var(--sep);
+        }}
+        .nav-inner {{
+            max-width: 860px; margin: 0 auto; padding: 0 24px;
+            display: flex; align-items: center; justify-content: space-between;
+            height: 52px;
+        }}
+        .nav-brand {{ font-size: 17px; font-weight: 590; letter-spacing: -0.02em; color: var(--red); display: flex; align-items: center; gap: 6px; }}
+        .nav-brand .dot {{ width: 8px; height: 8px; border-radius: 50%; background: var(--red); }}
+        .nav-links {{ display: flex; gap: 2px; }}
+        .nav-link {{ padding: 6px 14px; border-radius: 7px; text-decoration: none; font-size: 14px; font-weight: 450; color: var(--text2); transition: background 0.2s ease; }}
+        .nav-link:hover {{ background: rgba(0,0,0,0.04); color: var(--text); }}
+        .nav-link.active {{ background: rgba(0,0,0,0.08); color: var(--text); font-weight: 510; }}
+
+        .main {{ max-width: 860px; margin: 0 auto; padding: 28px 24px 48px; }}
+
+        .section-header {{
+            display: flex; align-items: center; justify-content: space-between;
+            margin-bottom: 16px;
+        }}
+        .section-title {{ font-size: 22px; font-weight: 590; letter-spacing: -0.02em; color: var(--text); }}
+        .section-sub {{ font-size: 14px; font-weight: 400; color: var(--text2); margin-left: 8px; }}
+
+        /* Filter Bar */
+        .filter-bar {{
+            display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+            background: var(--bg-card); padding: 14px 18px; border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-sm); margin-bottom: 20px;
+        }}
+        .filter-bar label {{ font-size: 13px; font-weight: 450; color: var(--text2); }}
+        .filter-bar input, .filter-bar select {{
+            padding: 8px 12px; border: 1px solid var(--gray4); border-radius: var(--radius-sm);
+            font-size: 14px; font-family: inherit; color: var(--text);
+            background: var(--bg-card); transition: border-color 0.2s ease, box-shadow 0.2s ease;
+        }}
+        .filter-bar input:focus, .filter-bar select:focus {{
+            outline: none; border-color: var(--blue);
+            box-shadow: 0 0 0 3px rgba(0,122,255,0.15);
+        }}
+        .filter-bar input[type="checkbox"] {{ width: 16px; height: 16px; accent-color: var(--blue); margin-right: 4px; }}
+
+        .btn {{
+            display: inline-flex; align-items: center; padding: 8px 16px;
+            border-radius: var(--radius-sm); font-size: 13px; font-weight: 500;
+            text-decoration: none; cursor: pointer; border: none;
+            transition: background 0.2s ease, transform 0.1s ease;
+            -webkit-tap-highlight-color: transparent;
+        }}
+        .btn:active {{ transform: scale(0.97); }}
+        .btn-primary {{ background: var(--blue); color: #fff; }}
+        .btn-primary:hover {{ opacity: 0.88; }}
+        .btn-ghost {{ background: rgba(0,0,0,0.04); color: var(--text); }}
+        .btn-ghost:hover {{ background: rgba(0,0,0,0.07); }}
+
+        /* Event Card */
+        .event-card {{
+            background: var(--bg-card); border-radius: var(--radius-lg);
+            padding: 20px; margin-bottom: 12px; box-shadow: var(--shadow-sm);
+            transition: box-shadow 0.3s cubic-bezier(0.25,0.1,0.25,1);
+            border-left: none;
+        }}
+        .event-card:hover {{ box-shadow: var(--shadow-md); }}
+        .card-triggered {{ box-shadow: var(--shadow-sm), inset 4px 0 0 var(--red); }}
+        .card-normal {{ box-shadow: var(--shadow-sm), inset 4px 0 0 var(--gray5); }}
+        .event-header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }}
+        .event-loc {{ font-size: 16px; font-weight: 510; color: var(--text); letter-spacing: -0.01em; margin-left: 8px; }}
+        .event-time {{ color: var(--text2); font-size: 13px; font-weight: 400; }}
+        .event-meta {{ color: var(--text2); font-size: 12px; margin-bottom: 12px; font-weight: 400; }}
+
+        .mag-major {{ background: var(--red); color: #fff; padding: 3px 8px; border-radius: 5px; font-weight: 590; font-size: 13px; letter-spacing: -0.01em; }}
+        .mag-moderate {{ background: var(--orange); color: #fff; padding: 3px 8px; border-radius: 5px; font-weight: 590; font-size: 13px; letter-spacing: -0.01em; }}
+        .mag-minor {{ background: var(--gray); color: #fff; padding: 3px 8px; border-radius: 5px; font-weight: 590; font-size: 13px; letter-spacing: -0.01em; }}
+
+        .results-box {{ background: var(--gray6); border-radius: var(--radius-sm); padding: 12px 16px; }}
+        .result-row {{
+            display: flex; gap: 16px; padding: 10px 0; border-bottom: 0.5px solid var(--sep);
+            font-size: 13px; flex-wrap: wrap; align-items: center;
+        }}
         .result-row:last-child {{ border-bottom: none; }}
-        .result-name {{ font-weight: 500; color: #6b8e6b; min-width: 120px; }}
-        .result-status {{ font-size: 12px; }}
-        .empty {{ text-align: center; color: #a89e94; padding: 60px 20px; font-size: 14px; }}
+        .result-name {{ font-weight: 500; color: var(--text); min-width: 120px; font-size: 13px; }}
+        .result-status-true {{ color: var(--red); font-weight: 500; }}
+        .result-status-false {{ color: var(--text3); }}
+
+        .empty {{ text-align: center; color: var(--text2); padding: 60px 20px; font-size: 15px; font-weight: 400; }}
+
+        @media (prefers-reduced-motion: reduce) {{
+            *, *::before, *::after {{
+                animation-duration: 0.01ms !important; transition-duration: 0.01ms !important;
+            }}
+        }}
+        @media (max-width: 640px) {{
+            .nav-inner {{ padding: 0 16px; }}
+            .nav-link {{ padding: 6px 10px; font-size: 13px; }}
+            .filter-bar {{ flex-direction: column; align-items: flex-start; }}
+        }}
     </style>
 </head>
 <body>
     <nav>
         <div class="nav-inner">
-            <div class="nav-brand">🔴 地震预警</div>
+            <div class="nav-brand"><span class="dot"></span>地震预警</div>
             <div class="nav-links">
                 <a href="/" class="nav-link">控制台</a>
                 <a href="/map" class="nav-link">地图</a>
@@ -1100,13 +1321,13 @@ def view_logs(min_mag: float = 0, triggered_only: int = 0):
     </nav>
     <div class="main">
         <div class="section-header">
-            <span class="section-title">预警日志 ({len(filtered)}/{len(events)} 条)</span>
+            <span class="section-title">预警日志<span class="section-sub">{len(filtered)}/{len(events)} 条</span></span>
             <a href="/logs" class="btn btn-ghost">刷新</a>
         </div>
         <form class="filter-bar" method="get" action="/logs">
-            <label>最低震级:</label>
-            <input type="number" name="min_mag" step="0.5" min="0" max="10" value="{min_mag}" style="width:80px;">
-            <label><input type="checkbox" name="triggered_only" value="1" {checked_triggered}> 仅已触发</label>
+            <label>最低震级</label>
+            <input type="number" name="min_mag" step="0.5" min="0" max="10" value="{min_mag}" style="width:72px;">
+            <label style="display:flex;align-items:center;gap:4px;"><input type="checkbox" name="triggered_only" value="1" {checked_triggered}>仅已触发</label>
             <button type="submit" class="btn btn-primary">筛选</button>
             <a href="/logs" class="btn btn-ghost">重置</a>
         </form>
@@ -1163,43 +1384,113 @@ def view_ws_logs(level: str = "all"):
 <html lang="zh-CN">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>连接日志 - 地震预警</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>连接日志 — 地震预警</title>
     <style>
-        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; background: #faf8f5; color: #2d2a26; min-height: 100vh; line-height: 1.6; animation: fadeIn 0.6s ease-out; }}
-        @keyframes fadeIn {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
-        nav {{ background: #faf8f5; box-shadow: 0 1px 2px rgba(0,0,0,0.04); padding: 0 24px; position: sticky; top: 0; z-index: 100; }}
-        .nav-inner {{ max-width: 800px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 64px; }}
-        .nav-brand {{ font-size: 18px; font-weight: 400; color: #c53030; display: flex; align-items: center; gap: 10px; letter-spacing: 2px; }}
-        .nav-links {{ display: flex; gap: 10px; }}
-        .nav-link {{ padding: 8px 18px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 400; color: #8a7e74; transition: all 0.4s ease-out; }}
-        .nav-link:hover {{ background: #f5f0ea; color: #2d2a26; }}
-        .nav-link.active {{ background: #c53030; color: white; font-weight: 500; }}
-        .main {{ max-width: 800px; margin: 0 auto; padding: 32px 24px; }}
-        .section-header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }}
-        .section-title {{ font-size: 16px; font-weight: 500; color: #2d2a26; }}
-        .filter-bar {{ display: flex; gap: 16px; align-items: center; background: white; padding: 16px 20px; border-radius: 12px; border: 1px solid #e8e0d8; margin-bottom: 24px; flex-wrap: wrap; }}
-        .filter-bar label {{ font-size: 13px; color: #8a7e74; }}
-        .filter-bar select {{ padding: 10px 14px; border: 1px solid #e8e0d8; border-radius: 8px; font-size: 14px; background: white; transition: border-color 0.4s ease-out; }}
-        .filter-bar select:focus {{ outline: none; border-color: #6b8e6b; }}
-        .btn {{ padding: 10px 18px; border-radius: 8px; font-size: 13px; font-weight: 500; text-decoration: none; cursor: pointer; border: none; transition: all 0.4s ease-out; }}
-        .btn-primary {{ background: #6b8e6b; color: white; }}
-        .btn-primary:hover {{ background: #5a7d5a; }}
-        .btn-ghost {{ background: #f0ebe4; color: #8a7e74; }}
-        .btn-ghost:hover {{ background: #e8e0d8; }}
-        .log-box {{ background: white; border: 1px solid #e8e0d8; border-radius: 12px; padding: 24px; max-height: 75vh; overflow-y: auto; }}
-        .log-line {{ font-family: 'SF Mono', Monaco, monospace; font-size: 13px; padding: 10px 0; border-bottom: 1px solid #f0ebe4; }}
-        .log-info {{ color: #6b8e6b; }}
-        .log-warn {{ color: #c49a3c; }}
-        .log-error {{ color: #c53030; }}
-        .empty {{ text-align: center; color: #a89e94; padding: 60px 20px; font-size: 14px; }}
+        :root {{
+            --blue: #007AFF; --red: #FF3B30; --orange: #FF9500;
+            --green: #34C759; --gray: #8E8E93; --gray4: #D1D1D6; --gray6: #F2F2F7;
+            --bg: #F2F2F7; --bg-card: #FFFFFF;
+            --text: #000000; --text2: rgba(60,60,67,0.6); --text3: rgba(60,60,67,0.3);
+            --sep: rgba(60,60,67,0.12);
+            --shadow-sm: 0 1px 3px rgba(0,0,0,0.04);
+            --radius-sm: 8px; --radius-md: 12px; --radius-lg: 16px;
+        }}
+        *, *::before, *::after {{ margin: 0; padding: 0; box-sizing: border-box; }}
+        html {{ font: 100%/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }}
+        body {{ background: var(--bg); color: var(--text); min-height: 100vh; }}
+
+        nav {{
+            position: sticky; top: 0; z-index: 100;
+            background: rgba(242,242,247,0.72);
+            backdrop-filter: blur(20px) saturate(180%);
+            -webkit-backdrop-filter: blur(20px) saturate(180%);
+            border-bottom: 0.5px solid var(--sep);
+        }}
+        .nav-inner {{
+            max-width: 860px; margin: 0 auto; padding: 0 24px;
+            display: flex; align-items: center; justify-content: space-between;
+            height: 52px;
+        }}
+        .nav-brand {{ font-size: 17px; font-weight: 590; letter-spacing: -0.02em; color: var(--red); display: flex; align-items: center; gap: 6px; }}
+        .nav-brand .dot {{ width: 8px; height: 8px; border-radius: 50%; background: var(--red); }}
+        .nav-links {{ display: flex; gap: 2px; }}
+        .nav-link {{ padding: 6px 14px; border-radius: 7px; text-decoration: none; font-size: 14px; font-weight: 450; color: var(--text2); transition: background 0.2s ease; }}
+        .nav-link:hover {{ background: rgba(0,0,0,0.04); color: var(--text); }}
+        .nav-link.active {{ background: rgba(0,0,0,0.08); color: var(--text); font-weight: 510; }}
+
+        .main {{ max-width: 860px; margin: 0 auto; padding: 28px 24px 48px; }}
+
+        .section-header {{
+            display: flex; align-items: center; justify-content: space-between;
+            margin-bottom: 16px;
+        }}
+        .section-title {{ font-size: 22px; font-weight: 590; letter-spacing: -0.02em; color: var(--text); }}
+
+        .filter-bar {{
+            display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+            background: var(--bg-card); padding: 14px 18px; border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-sm); margin-bottom: 20px;
+        }}
+        .filter-bar label {{ font-size: 13px; font-weight: 450; color: var(--text2); }}
+        .filter-bar select {{
+            padding: 8px 12px; border: 1px solid var(--gray4); border-radius: var(--radius-sm);
+            font-size: 14px; font-family: inherit; color: var(--text);
+            background: var(--bg-card); transition: border-color 0.2s ease, box-shadow 0.2s ease;
+            -webkit-appearance: none; appearance: none;
+        }}
+        .filter-bar select:focus {{
+            outline: none; border-color: var(--blue);
+            box-shadow: 0 0 0 3px rgba(0,122,255,0.15);
+        }}
+
+        .btn {{
+            display: inline-flex; align-items: center; padding: 8px 16px;
+            border-radius: var(--radius-sm); font-size: 13px; font-weight: 500;
+            text-decoration: none; cursor: pointer; border: none;
+            transition: background 0.2s ease, transform 0.1s ease;
+            -webkit-tap-highlight-color: transparent;
+        }}
+        .btn:active {{ transform: scale(0.97); }}
+        .btn-primary {{ background: var(--blue); color: #fff; }}
+        .btn-primary:hover {{ opacity: 0.88; }}
+        .btn-ghost {{ background: rgba(0,0,0,0.04); color: var(--text); }}
+        .btn-ghost:hover {{ background: rgba(0,0,0,0.07); }}
+
+        .log-box {{
+            background: var(--bg-card); border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-sm); padding: 20px;
+            max-height: 70vh; overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
+        }}
+        .log-line {{
+            font-family: "SF Mono", "Menlo", "Monaco", "Consolas", monospace;
+            font-size: 13px; padding: 9px 0; border-bottom: 0.5px solid var(--sep);
+            line-height: 1.5; letter-spacing: -0.01em;
+        }}
+        .log-line:last-child {{ border-bottom: none; }}
+        .log-info {{ color: var(--text2); }}
+        .log-warn {{ color: var(--orange); font-weight: 450; }}
+        .log-error {{ color: var(--red); font-weight: 450; }}
+        .empty {{ text-align: center; color: var(--text2); padding: 60px 20px; font-size: 15px; }}
+
+        @media (prefers-reduced-motion: reduce) {{
+            *, *::before, *::after {{
+                animation-duration: 0.01ms !important; transition-duration: 0.01ms !important;
+            }}
+        }}
+        @media (max-width: 640px) {{
+            .nav-inner {{ padding: 0 16px; }}
+            .nav-link {{ padding: 6px 10px; font-size: 13px; }}
+            .filter-bar {{ flex-direction: column; align-items: flex-start; }}
+            .log-box {{ max-height: 60vh; }}
+        }}
     </style>
 </head>
 <body>
     <nav>
         <div class="nav-inner">
-            <div class="nav-brand">🔴 地震预警</div>
+            <div class="nav-brand"><span class="dot"></span>地震预警</div>
             <div class="nav-links">
                 <a href="/" class="nav-link">控制台</a>
                 <a href="/map" class="nav-link">地图</a>
@@ -1210,11 +1501,11 @@ def view_ws_logs(level: str = "all"):
     </nav>
     <div class="main">
         <div class="section-header">
-            <span class="section-title">连接日志 ({len(filtered)} 条)</span>
+            <span class="section-title">连接日志</span>
             <a href="/logs/ws" class="btn btn-ghost">刷新</a>
         </div>
         <form class="filter-bar" method="get" action="/logs/ws">
-            <label>日志级别:</label>
+            <label>日志级别</label>
             <select name="level">{options_html}</select>
             <button type="submit" class="btn btn-primary">筛选</button>
             <a href="/logs/ws" class="btn btn-ghost">重置</a>
@@ -1262,33 +1553,85 @@ def view_map():
 <html lang="zh-CN">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>预警地图 - 地震预警</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>预警地图 — 地震预警</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif; animation: fadeIn 0.6s ease-out; }
-        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-        nav { background: #faf8f5; box-shadow: 0 1px 2px rgba(0,0,0,0.04); padding: 0 24px; position: fixed; top: 0; left: 0; right: 0; z-index: 1000; height: 64px; }
-        .nav-inner { max-width: 100%; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; height: 64px; }
-        .nav-brand { font-size: 18px; font-weight: 400; color: #c53030; display: flex; align-items: center; gap: 10px; letter-spacing: 2px; }
-        .nav-links { display: flex; gap: 10px; }
-        .nav-link { padding: 8px 18px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 400; color: #8a7e74; transition: all 0.4s ease-out; }
-        .nav-link:hover { background: #f5f0ea; color: #2d2a26; }
-        .nav-link.active { background: #c53030; color: white; font-weight: 500; }
-        #map { width: 100%; height: calc(100vh - 64px); margin-top: 64px; }
-        .legend { position: fixed; bottom: 24px; left: 24px; z-index: 1000; background: #faf8f5; padding: 16px 20px; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,0.08); border: 1px solid #e8e0d8; }
-        .legend-title { font-size: 13px; font-weight: 500; color: #2d2a26; margin-bottom: 10px; }
-        .legend-item { display: flex; align-items: center; gap: 10px; margin: 8px 0; font-size: 12px; color: #8a7e74; }
-        .legend-dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid white; box-shadow: 0 1px 3px rgba(0,0,0,0.15); }
-        .legend-tri { width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 12px solid; }
+        :root {
+            --blue: #007AFF; --red: #FF3B30; --orange: #FF9500;
+            --green: #34C759; --gray2: #AEAEB2; --gray4: #D1D1D6;
+            --bg: #F2F2F7; --bg-card: #FFFFFF;
+            --text: #000000; --text2: rgba(60,60,67,0.6); --text3: rgba(60,60,67,0.3);
+            --sep: rgba(60,60,67,0.12);
+            --shadow-lg: 0 8px 30px rgba(0,0,0,0.12);
+            --radius-md: 12px; --radius-lg: 16px;
+        }
+        *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+        html { font: 100%/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }
+        body { background: var(--bg); color: var(--text); min-height: 100vh; overflow: hidden; }
+
+        nav {
+            position: fixed; top: 0; left: 0; right: 0; z-index: 1000; height: 52px;
+            background: rgba(242,242,247,0.72);
+            backdrop-filter: blur(20px) saturate(180%);
+            -webkit-backdrop-filter: blur(20px) saturate(180%);
+            border-bottom: 0.5px solid var(--sep);
+        }
+        .nav-inner {
+            max-width: 100%; margin: 0 auto; padding: 0 24px;
+            display: flex; align-items: center; justify-content: space-between;
+            height: 52px;
+        }
+        .nav-brand { font-size: 17px; font-weight: 590; letter-spacing: -0.02em; color: var(--red); display: flex; align-items: center; gap: 6px; }
+        .nav-brand .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+        .nav-links { display: flex; gap: 2px; }
+        .nav-link { padding: 6px 14px; border-radius: 7px; text-decoration: none; font-size: 14px; font-weight: 450; color: var(--text2); transition: background 0.2s ease; }
+        .nav-link:hover { background: rgba(0,0,0,0.04); color: var(--text); }
+        .nav-link.active { background: rgba(0,0,0,0.08); color: var(--text); font-weight: 510; }
+
+        #map { width: 100%; height: calc(100vh - 52px); margin-top: 52px; }
+
+        /* Legend — floating card */
+        .legend {
+            position: fixed; bottom: 24px; left: 24px; z-index: 1000;
+            background: rgba(255,255,255,0.82);
+            backdrop-filter: blur(20px) saturate(180%);
+            -webkit-backdrop-filter: blur(20px) saturate(180%);
+            padding: 16px 18px; border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-lg);
+            border: 0.5px solid rgba(255,255,255,0.3);
+        }
+        .legend-title { font-size: 12px; font-weight: 590; color: var(--text2); margin-bottom: 10px; letter-spacing: 0.02em; text-transform: uppercase; }
+        .legend-item { display: flex; align-items: center; gap: 10px; margin: 7px 0; font-size: 13px; font-weight: 450; color: var(--text); }
+        .legend-dot { width: 10px; height: 10px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.8); box-shadow: 0 1px 3px rgba(0,0,0,0.15); }
+        .legend-tri { width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 10px solid; }
+
+        /* Leaflet overrides */
+        .leaflet-popup-content-wrapper {
+            border-radius: var(--radius-md) !important;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.12) !important;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif !important;
+        }
+        .leaflet-popup-content { margin: 12px 16px !important; font-size: 14px; line-height: 1.5; }
+        .leaflet-popup-content b { font-weight: 590; letter-spacing: -0.01em; }
+
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after {
+                animation-duration: 0.01ms !important; transition-duration: 0.01ms !important;
+            }
+        }
+        @media (max-width: 640px) {
+            .nav-inner { padding: 0 16px; }
+            .nav-link { padding: 6px 10px; font-size: 13px; }
+            .legend { bottom: 16px; left: 12px; padding: 12px 14px; }
+        }
     </style>
 </head>
 <body>
     <nav>
         <div class="nav-inner">
-            <div class="nav-brand">🔴 地震预警</div>
+            <div class="nav-brand"><span class="dot"></span>地震预警</div>
             <div class="nav-links">
                 <a href="/" class="nav-link">控制台</a>
                 <a href="/map" class="nav-link active">地图</a>
@@ -1300,48 +1643,50 @@ def view_map():
     <div id="map"></div>
     <div class="legend">
         <div class="legend-title">图例</div>
-        <div class="legend-item"><div class="legend-dot" style="background:#3b82f6;"></div> 监控设备</div>
-        <div class="legend-item"><div class="legend-tri" style="border-bottom-color:#e53e3e;"></div> 触发预警的地震</div>
-        <div class="legend-item"><div class="legend-tri" style="border-bottom-color:#f59e0b;"></div> 未触发的地震</div>
+        <div class="legend-item"><div class="legend-dot" style="background:var(--blue);"></div> 监控设备</div>
+        <div class="legend-item"><div class="legend-tri" style="border-bottom-color:var(--red);"></div> 已触发预警</div>
+        <div class="legend-item"><div class="legend-tri" style="border-bottom-color:var(--orange);"></div> 未触发预警</div>
     </div>
     <script>
-        var map = L.map('map').setView([30, 104], 5);
+        var map = L.map('map', { zoomControl: true }).setView([30, 104], 5);
         L.tileLayer('https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
-            attribution: '&copy; 高德地图', maxZoom: 18
+            attribution: '&copy; <a href="https://www.amap.com/">高德地图</a>',
+            maxZoom: 18
         }).addTo(map);
 
         var deviceIcon = L.divIcon({
-            html: '<div style="background:#3b82f6;width:14px;height:14px;border-radius:50%;border:2px solid white;box-shadow:0 1px 4px rgba(0,0,0,0.3);"></div>',
-            iconSize: [14, 14], iconAnchor: [7, 7], className: ''
+            html: '<div style="background:#007AFF;width:12px;height:12px;border-radius:50%;border:2px solid rgba(255,255,255,0.9);box-shadow:0 2px 6px rgba(0,122,255,0.35);"></div>',
+            iconSize: [12, 12], iconAnchor: [6, 6], className: ''
         });
 
         function eqIcon(color) {
             return L.divIcon({
-                html: '<div style="width:0;height:0;border-left:8px solid transparent;border-right:8px solid transparent;border-bottom:14px solid '+color+';filter:drop-shadow(0 1px 3px rgba(0,0,0,0.3));"></div>',
-                iconSize: [16, 14], iconAnchor: [8, 14], className: ''
+                html: '<div style="width:0;height:0;border-left:7px solid transparent;border-right:7px solid transparent;border-bottom:13px solid '+color+';filter:drop-shadow(0 2px 6px rgba(0,0,0,0.2));"></div>',
+                iconSize: [15, 13], iconAnchor: [7, 13], className: ''
             });
         }
 
-        fetch('/api/map_data').then(r => r.json()).then(function(data) {
+        fetch('/api/map_data').then(function(r) { return r.json(); }).then(function(data) {
             var bounds = [];
-            
+
             data.devices.forEach(function(d) {
                 var m = L.marker([d.lat, d.lng], {icon: deviceIcon}).addTo(map);
-                m.bindPopup('<div style="font-family:-apple-system,sans-serif;"><b style="color:#1e293b;">' + d.name + '</b><br><span style="color:#64748b;font-size:12px;">烈度范围: ' + d.min_intensity + ' - ' + d.max_intensity + '</span></div>');
+                m.bindPopup('<b>' + d.name + '</b><br><span style="color:rgba(60,60,67,0.6);font-size:12px;">烈度 ' + d.min_intensity + ' – ' + d.max_intensity + '</span>');
                 bounds.push([d.lat, d.lng]);
             });
 
             data.earthquakes.forEach(function(e) {
-                var color = e.triggered ? '#e53e3e' : '#f59e0b';
+                var color = e.triggered ? '#FF3B30' : '#FF9500';
                 var m = L.marker([e.lat, e.lng], {icon: eqIcon(color)}).addTo(map);
-                m.bindPopup('<div style="font-family:-apple-system,sans-serif;"><b style="color:#1e293b;">M' + e.magnitude + ' ' + e.location + '</b><br><span style="color:#64748b;font-size:12px;">' + e.time + (e.triggered ? ' · 已触发预警' : '') + '</span></div>');
+                var badge = e.triggered ? ' <span style="background:#FF3B30;color:#fff;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:590;">已触发</span>' : '';
+                m.bindPopup('<b>M' + e.magnitude + ' ' + e.location + '</b>' + badge + '<br><span style="color:rgba(60,60,67,0.6);font-size:12px;">' + e.time + '</span>');
                 bounds.push([e.lat, e.lng]);
             });
 
             if (bounds.length > 0) {
-                map.fitBounds(bounds, {padding: [50, 50]});
+                map.fitBounds(bounds, {padding: [50, 50], maxZoom: 12});
             }
-        });
+        }).catch(function() {});
     </script>
 </body>
 </html>"""
