@@ -151,6 +151,10 @@ def process_event(event_data):
         mag = float(event_data.get("Magnitude", event_data.get("Mag", 0)))
         eq_loc = event_data.get("HypoCenter", event_data.get("Location", "未知"))
         depth = float(event_data.get("Depth", 0) or 0)
+        
+        if mag <= 0 or eq_lat < -90 or eq_lat > 90 or eq_lng < -180 or eq_lng > 180:
+            logger.warning("跳过无效地震数据: %s M%.1f (%.2f, %.2f)", eq_loc, mag, eq_lat, eq_lng)
+            return event_results
         logger.info("EEW [%s]: %s M%.1f depth=%skm", api_source, eq_loc, mag, depth)
         
         for loc in SharedState.get_config():
