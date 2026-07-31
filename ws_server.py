@@ -266,7 +266,8 @@ def process_event(event_data, dedup_key=None):
         countdown = int(distance / S_WAVE_SPEED)
         min_i = float(loc["MIN_INTENSITY"])
         max_i = float(loc["MAX_INTENSITY"])
-        triggered = (min_i <= local_intensity <= max_i or (distance < 50 and min_i <= local_intensity)) and countdown > 0 and distance <= MAX_DISTANCE_KM
+        max_distance = float(loc.get("MAX_DISTANCE_KM", MAX_DISTANCE_KM))
+        triggered = (min_i <= local_intensity <= max_i or (distance < 50 and min_i <= local_intensity)) and countdown > 0 and distance <= max_distance
         event_results.append({"strategy": loc["name"], "distance_km": round(distance,1), "local_intensity": round(local_intensity,1), "countdown_s": countdown, "triggered": triggered})
         if triggered:
             trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth)

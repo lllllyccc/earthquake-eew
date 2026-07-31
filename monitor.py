@@ -57,6 +57,7 @@ def load_config():
             "MY_LNG": 101.71, 
             "MIN_INTENSITY": 1.0, 
             "MAX_INTENSITY": 2.9,
+            "MAX_DISTANCE_KM": 1000.0,
             "SOUND_TYPE": "electronic",
             "CALL_DURATION": "0",
             "PUSH_URL": ""
@@ -70,6 +71,8 @@ def load_config():
                     for c in cfg:
                         if "MAX_INTENSITY" not in c:
                             c["MAX_INTENSITY"] = 12.0
+                        if "MAX_DISTANCE_KM" not in c:
+                            c["MAX_DISTANCE_KM"] = 1000.0
                     return cfg
             except Exception as e:
                 logger.error("读取配置文件失败: %s", e)
@@ -636,7 +639,7 @@ def index():
             <div class="strategy-header" onclick="toggleStrategy({c['id']})">
                 <div>
                     <div class="strategy-name">{safe_name}</div>
-                    <div class="strategy-meta">烈度 {c['MIN_INTENSITY']} – {c['MAX_INTENSITY']} · {'防空警报' if c['SOUND_TYPE']=='alarm' else '电子音' if c['SOUND_TYPE']=='electronic' else '普通通知'} · {'持续呼叫' if c['CALL_DURATION']=='1' else '单次提醒'}</div>
+                    <div class="strategy-meta">烈度 {c['MIN_INTENSITY']} – {c['MAX_INTENSITY']} · 距离≤{c.get('MAX_DISTANCE_KM', 1000.0)}km · {'防空警报' if c['SOUND_TYPE']=='alarm' else '电子音' if c['SOUND_TYPE']=='electronic' else '普通通知'} · {'持续呼叫' if c['CALL_DURATION']=='1' else '单次提醒'}</div>
                 </div>
                 <div class="strategy-actions">
                     <a href="/test/{c['id']}" class="btn btn-test" onclick="event.stopPropagation()">测试</a>
@@ -656,6 +659,7 @@ def index():
                         <div class="form-group"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="{c['MIN_INTENSITY']}" required></div>
                         <div class="form-group"><label>烈度上限</label><input type="number" step="0.1" name="max_intensity" value="{c['MAX_INTENSITY']}" required></div>
                     </div>
+                    <div class="form-group"><label>距离上限 (km)</label><input type="number" step="10" min="0" name="max_distance" value="{c.get('MAX_DISTANCE_KM', 1000.0)}" required><div style="font-size:12px;color:var(--text2);margin-top:4px;">超过该距离的地震不会触发预警</div></div>
                     <div class="form-row">
                         <div class="form-group">
                             <label>警报声音</label>
@@ -955,6 +959,7 @@ def index():
                             <div class="form-group"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="1.0" required></div>
                             <div class="form-group"><label>烈度上限</label><input type="number" step="0.1" name="max_intensity" value="12.0" required></div>
                         </div>
+                        <div class="form-group"><label>距离上限 (km)</label><input type="number" step="10" min="0" name="max_distance" value="1000.0" required><div style="font-size:12px;color:var(--text2);margin-top:4px;">超过该距离的地震不会触发预警</div></div>
                         <div class="form-row">
                             <div class="form-group">
                                 <label>警报声音</label>
@@ -1059,7 +1064,7 @@ def push_server_status():
     alert_msg = f"成功向 {success_count} 个独立设备推送了服务器状态！" if success_count > 0 else "推送失败，请检查 PUSH API 配置！"
     return HTMLResponse(f'<script>alert("{escape(alert_msg)}");window.location.href="/";</script>')
 @app.post("/update/{loc_id}")
-def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...)):
+def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...)):
     cfgs = load_config()
     for c in cfgs:
         if c["id"] == loc_id:
@@ -1067,6 +1072,7 @@ def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_
             c["MY_LNG"] = lng
             c["MIN_INTENSITY"] = min_intensity
             c["MAX_INTENSITY"] = max_intensity
+            c["MAX_DISTANCE_KM"] = max_distance
             c["SOUND_TYPE"] = sound
             c["CALL_DURATION"] = call
             c["PUSH_URL"] = push_url
@@ -1075,12 +1081,12 @@ def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_
     return HTMLResponse(f'<script>alert("{escape("当前策略配置更新成功！")}");window.location.href="/";</script>')
 
 @app.post("/add")
-def add_loc(name: str = Form(...), lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...)):
+def add_loc(name: str = Form(...), lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...)):
     cfgs = load_config()
     new_id = max([c["id"] for c in cfgs]) + 1 if cfgs else 1
     cfgs.append({
         "id": new_id, "name": name, "MY_LAT": lat, "MY_LNG": lng,
-        "MIN_INTENSITY": min_intensity, "MAX_INTENSITY": max_intensity,
+        "MIN_INTENSITY": min_intensity, "MAX_INTENSITY": max_intensity, "MAX_DISTANCE_KM": max_distance,
         "SOUND_TYPE": sound, "CALL_DURATION": call, "PUSH_URL": push_url
     })
     save_config(cfgs)
