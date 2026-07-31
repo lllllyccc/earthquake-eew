@@ -26,6 +26,7 @@ logger = logging.getLogger("ws_server")
 
 P_WAVE_SPEED = 6.0
 S_WAVE_SPEED = 3.5
+MAX_DISTANCE_KM = 1000.0  # 距离上限：超过该距离的地震不再触发预警，避免远端小震误报
 
 # ==== 共享状态（通过 HTTP API 读写） ====
 class SharedState:
@@ -163,7 +164,7 @@ def process_event(event_data):
             countdown = int(distance / S_WAVE_SPEED)
             min_i = float(loc["MIN_INTENSITY"])
             max_i = float(loc["MAX_INTENSITY"])
-            triggered = (min_i <= local_intensity <= max_i or (distance < 50 and min_i <= local_intensity)) and countdown > 0
+            triggered = (min_i <= local_intensity <= max_i or (distance < 50 and min_i <= local_intensity)) and countdown > 0 and distance <= MAX_DISTANCE_KM
             event_results.append({"strategy": loc["name"], "distance_km": round(distance,1), "local_intensity": round(local_intensity,1), "countdown_s": countdown, "triggered": triggered})
             if triggered:
                 trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth)
