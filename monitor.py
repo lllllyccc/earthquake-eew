@@ -574,7 +574,13 @@ class WsStatusUpdate(BaseModel):
 def update_ws_status(data: WsStatusUpdate):
     """ws_server 通过此接口更新共享状态"""
     d = data.model_dump(exclude_none=True)
-    key_map = {"ws_connected": "connected", "ws_error": "error", "ws_reconnects": "reconnect_count"}
+    key_map = {
+        "ws_connected": "connected",
+        "ws_error": "error",
+        "ws_reconnects": "reconnect_count",
+        "backup_active": "active",
+        "backup_source": "source",
+    }
     for k, v in d.items():
         mapped = key_map.get(k, k)
         if mapped in ws_status:

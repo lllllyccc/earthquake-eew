@@ -28,6 +28,25 @@ P_WAVE_SPEED = 6.0
 S_WAVE_SPEED = 3.5
 MAX_DISTANCE_KM = 1000.0  # 距离上限：超过该距离的地震不再触发预警，避免远端小震误报
 
+# ==== 字段解析辅助 ====
+def parse_magnitude(value):
+    """兼容数值/字符串形式的震级，无法解析时返回 0"""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+def parse_depth(value):
+    """兼容数值和 '10km' 等字符串形式的深度"""
+    try:
+        return float(str(value).strip().replace("km", ""))
+    except (TypeError, ValueError):
+        return 0.0
+
+def is_eew_type(msg_type):
+    """wolfx all_eew 聚合通道可能使用 eew / cenc_eew / jma_eew 等类型"""
+    return msg_type == "eew" or (isinstance(msg_type, str) and msg_type.endswith("_eew"))
+
 # ==== 共享状态（通过 HTTP API 读写） ====
 class SharedState:
     @staticmethod
@@ -115,7 +134,7 @@ def log_ws_event(level, message):
     except Exception:
         pass
 
-def log_earthquake_event(event_data, results):
+def log_earthquake_event(event_data, results, is_final=False):
     try:
         events = []
         if os.path.exists(EVENT_LOG_PATH):
@@ -124,10 +143,12 @@ def log_earthquake_event(event_data, results):
         event = {
             "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "source": event_data.get("api", "unknown"),
-            "location": event_data.get("HypoCenter", event_data.get("Location", "未知")),
-            "magnitude": event_data.get("Magnitude", event_data.get("Mag", 0)),
+            "location": event_data.get("HypoCenter", event_data.get("Hypocenter", event_data.get("Location", "未知"))),
+            "magnitude": event_data.get("Magnitude", event_data.get("Magunitude", event_data.get("Mag", 0))),
             "latitude": event_data.get("Latitude", 0),
             "longitude": event_data.get("Longitude", 0),
+            "depth": event_data.get("Depth", 0),
+            "is_final": is_final,
             "results": results
         }
         events.append(event)
@@ -141,37 +162,118 @@ def log_earthquake_event(event_data, results):
 processed_events = set()
 MAX_PROCESSED = 1000
 
-def process_event(event_data):
+def process_eqlist(event_data):
+    """处理 wolfx 地震列表（cenc_eqlist/jma_eqlist）：仅记录日志，不触发预警推送"""
+    msg_type = event_data.get("type", "unknown")
+    results_all = []
+    for key, eq in event_data.items():
+        if not key.startswith("No") or not isinstance(eq, dict):
+            continue
+        try:
+            event_id = str(eq.get("EventID", "") or "")
+            if event_id:
+                if event_id in processed_events:
+                    continue
+                processed_events.add(event_id)
+                if len(processed_events) > MAX_PROCESSED:
+                    processed_events.clear()
+
+            eq_lat = parse_magnitude(eq.get("latitude", 0))
+            eq_lng = parse_magnitude(eq.get("longitude", 0))
+            mag = parse_magnitude(eq.get("magnitude", 0))
+            eq_loc = eq.get("location") or eq.get("placeName") or "未知"
+            depth = parse_depth(eq.get("depth", 0))
+
+            if mag <= 0 or eq_lat < -90 or eq_lat > 90 or eq_lng < -180 or eq_lng > 180:
+                continue
+
+            list_event = {
+                "type": "eew",
+                "api": msg_type,
+                "HypoCenter": eq_loc,
+                "Magnitude": mag,
+                "Latitude": eq_lat,
+                "Longitude": eq_lng,
+                "Depth": depth,
+                "EventID": event_id,
+            }
+            event_results = []
+            for loc in SharedState.get_config():
+                distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
+                local_intensity = calculate_intensity(mag, distance, depth)
+                countdown = int(distance / S_WAVE_SPEED)
+                event_results.append({
+                    "strategy": loc["name"],
+                    "distance_km": round(distance, 1),
+                    "local_intensity": round(local_intensity, 1),
+                    "countdown_s": countdown,
+                    "triggered": False,  # 列表数据仅记录，不触发预警
+                })
+            log_earthquake_event(list_event, event_results)
+            results_all.append(event_results)
+        except Exception as e:
+            logger.error("处理地震列表数据失败: %s", e)
+    if results_all:
+        SharedState.update_status({"last_data": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+    return results_all
+
+
+def process_event(event_data, dedup_key=None):
     msg_type = event_data.get("type", "unknown")
     event_results = []
-    
-    if msg_type == "eew":
-        api_source = event_data.get("api", "unknown")
-        eq_lat = float(event_data.get("Latitude", 0))
-        eq_lng = float(event_data.get("Longitude", 0))
-        mag = float(event_data.get("Magnitude", event_data.get("Mag", 0)))
-        eq_loc = event_data.get("HypoCenter", event_data.get("Location", "未知"))
-        depth = float(event_data.get("Depth", 0) or 0)
-        
-        if mag <= 0 or eq_lat < -90 or eq_lat > 90 or eq_lng < -180 or eq_lng > 180:
-            logger.warning("跳过无效地震数据: %s M%.1f (%.2f, %.2f)", eq_loc, mag, eq_lat, eq_lng)
+
+    # 地震列表消息：仅记录，不触发预警
+    if msg_type in ("cenc_eqlist", "jma_eqlist"):
+        return process_eqlist(event_data)
+
+    # 只处理 EEW 类型（兼容 eew / cenc_eew / jma_eew 等）
+    if not is_eew_type(msg_type):
+        return event_results
+
+    api_source = event_data.get("api", msg_type)
+    eq_lat = parse_magnitude(event_data.get("Latitude", 0))
+    eq_lng = parse_magnitude(event_data.get("Longitude", 0))
+    mag = parse_magnitude(event_data.get("Magnitude", event_data.get("Magunitude", event_data.get("Mag", 0))))
+    eq_loc = event_data.get("HypoCenter") or event_data.get("Hypocenter") or event_data.get("Location") or "未知"
+    depth = parse_depth(event_data.get("Depth", 0))
+    event_id = str(event_data.get("EventID") or event_data.get("ID") or event_data.get("id") or "")
+    is_final = bool(event_data.get("isFinal", False))
+    is_cancel = bool(event_data.get("isCancel", False))
+
+    if mag <= 0 or eq_lat < -90 or eq_lat > 90 or eq_lng < -180 or eq_lng > 180:
+        logger.warning("跳过无效地震数据: %s M%.1f (%.2f, %.2f)", eq_loc, mag, eq_lat, eq_lng)
+        return event_results
+
+    # 同一事件按 EventID 去重（P2P/USGS 通过 dedup_key 传入），避免重复触发
+    key = dedup_key or ("eew:" + event_id if event_id else None)
+    if key:
+        if key in processed_events:
+            logger.info("EEW 重复事件跳过: %s (isFinal=%s)", key, is_final)
             return event_results
-        logger.info("EEW [%s]: %s M%.1f depth=%skm", api_source, eq_loc, mag, depth)
-        
-        for loc in SharedState.get_config():
-            distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
-            local_intensity = calculate_intensity(mag, distance, depth)
-            countdown = int(distance / S_WAVE_SPEED)
-            min_i = float(loc["MIN_INTENSITY"])
-            max_i = float(loc["MAX_INTENSITY"])
-            triggered = (min_i <= local_intensity <= max_i or (distance < 50 and min_i <= local_intensity)) and countdown > 0 and distance <= MAX_DISTANCE_KM
-            event_results.append({"strategy": loc["name"], "distance_km": round(distance,1), "local_intensity": round(local_intensity,1), "countdown_s": countdown, "triggered": triggered})
-            if triggered:
-                trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth)
-        
-        SharedState.update_status({"last_event": "{} M{}".format(eq_loc, mag)})
-        log_earthquake_event(event_data, event_results)
-    
+        processed_events.add(key)
+        if len(processed_events) > MAX_PROCESSED:
+            processed_events.clear()
+
+    if is_cancel:
+        logger.info("EEW 取消报跳过: %s", eq_loc)
+        return event_results
+
+    logger.info("EEW [%s]: %s M%.1f depth=%skm%s", api_source, eq_loc, mag, depth, " (最终报)" if is_final else "")
+
+    for loc in SharedState.get_config():
+        distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
+        local_intensity = calculate_intensity(mag, distance, depth)
+        countdown = int(distance / S_WAVE_SPEED)
+        min_i = float(loc["MIN_INTENSITY"])
+        max_i = float(loc["MAX_INTENSITY"])
+        triggered = (min_i <= local_intensity <= max_i or (distance < 50 and min_i <= local_intensity)) and countdown > 0 and distance <= MAX_DISTANCE_KM
+        event_results.append({"strategy": loc["name"], "distance_km": round(distance,1), "local_intensity": round(local_intensity,1), "countdown_s": countdown, "triggered": triggered})
+        if triggered:
+            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth)
+
+    SharedState.update_status({"last_event": "{} M{}".format(eq_loc, mag)})
+    log_earthquake_event(event_data, event_results, is_final=is_final)
+
     return event_results
 
 # ==== 主 wolfx WebSocket 循环 ====
@@ -186,7 +288,7 @@ def wolfx_loop():
             ws.sock.settimeout(75)
             reconnect_count += 1
             _wolfx_status.update({"ws_connected": True, "ws_error": "", "ws_reconnects": reconnect_count})
-            SharedState.update_status({"ws_connected": True, "ws_error": "", "ws_reconnects": reconnect_count, "last_connect": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+            SharedState.update_status({"ws_connected": True, "ws_error": "", "ws_reconnects": reconnect_count, "last_connect": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "backup_active": False, "backup_source": ""})
             log_ws_event("INFO", "连接成功 (第{}次)".format(reconnect_count))
             logger.info("wolfx 连接成功 (第%d次)", reconnect_count)
             
@@ -212,9 +314,15 @@ def wolfx_loop():
                 SharedState.update_status({"last_data": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
                 try:
                     event_data = json.loads(result)
+                    if not isinstance(event_data, dict):
+                        log_ws_event("WARN", "wolfx 收到非JSON消息: {}".format(str(result)[:200]))
+                        continue
+                    msg_type = event_data.get("type", "unknown")
+                    log_ws_event("INFO", "wolfx 收到消息: type={}, len={}".format(msg_type, len(result)))
+                    logger.info("wolfx 收到消息: type=%s len=%d", msg_type, len(result))
                     process_event(event_data)
                 except json.JSONDecodeError:
-                    pass
+                    log_ws_event("WARN", "wolfx 收到无法解析的消息: {}".format(str(result)[:200]))
                     
         except Exception as e:
             _wolfx_status.update({"ws_connected": False, "ws_error": str(e)[:200]})
@@ -242,7 +350,8 @@ def p2p_loop():
             ws.sock.settimeout(300)  # 5分钟读超时，避免create_connection的30s导致频繁重连
             logger.info("[P2P] 连接成功")
             backoff = 30
-            SharedState.update_status({"backup_active": True, "backup_source": "P2P", "last_check": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+            if not _wolfx_status.get("ws_connected"):
+                SharedState.update_status({"backup_active": True, "backup_source": "P2P", "last_check": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
             
             while True:
                 result = ws.recv()
@@ -252,13 +361,20 @@ def p2p_loop():
                 if data.get("code") == 551:
                     eq = data.get("earthquake", {})
                     h = eq.get("hypocenter", {})
-                    eq_lat, eq_lng, mag, eq_loc = h.get("latitude",0), h.get("longitude",0), h.get("magnitude",0), h.get("name","日本近海")
+                    eq_lat, eq_lng = h.get("latitude", 0), h.get("longitude", 0)
+                    mag = h.get("magnitude", 0)
+                    eq_loc = h.get("name", "日本近海")
+                    eq_depth = h.get("depth", 0)
                     if eq_lat == 0 and eq_lng == 0:
                         continue
-                    logger.info("[P2P] 地震: %s M%.1f", eq_loc, mag)
-                    event_data = {"type":"eew","api":"p2pquake","Location":eq_loc,"Mag":mag,"Latitude":eq_lat,"Longitude":eq_lng}
-                    process_event(event_data)
-                    SharedState.update_status({"last_data": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "last_event": "{} M{}".format(eq_loc, mag)})
+                    # 主源在线时跳过备份源
+                    if _wolfx_status.get("ws_connected"):
+                        continue
+                    logger.info("[P2P] 地震: %s M%.1f depth=%skm", eq_loc, mag, eq_depth)
+                    event_data = {"type":"eew","api":"p2pquake","Location":eq_loc,"Mag":mag,"Latitude":eq_lat,"Longitude":eq_lng,"Depth":eq_depth}
+                    dedup_key = "p2p:{}|{:.2f}|{:.2f}".format(eq.get("time", ""), eq_lat, eq_lng)
+                    process_event(event_data, dedup_key=dedup_key)
+                    SharedState.update_status({"last_data": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "last_event": "{} M{}".format(eq_loc, mag), "backup_active": True, "backup_source": "P2P"})
         except Exception as e:
             if "429" in str(e) or "1015" in str(e):
                 logger.warning("[P2P] Cloudflare 限流，延长等待")
@@ -275,17 +391,30 @@ def p2p_loop():
 def usgs_loop():
     while True:
         time.sleep(10)
+        # 主源在线时跳过备份源
+        if _wolfx_status.get("ws_connected"):
+            continue
         try:
             resp = requests.get(USGS_API, timeout=10)
             if resp.status_code != 200:
                 continue
+            SharedState.update_status({"backup_active": True, "backup_source": "USGS", "last_check": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
             for feature in resp.json().get("features", []):
                 props = feature.get("properties", {})
                 coords = feature.get("geometry", {}).get("coordinates", [0,0,0])
                 if time.time() - props.get("time",0)/1000 > 300:
                     continue
-                event_data = {"type":"eew","api":"usgs","Location":props.get("place",""),"Mag":props.get("mag",0),"Latitude":coords[1],"Longitude":coords[0]}
-                process_event(event_data)
+                event_data = {
+                    "type": "eew",
+                    "api": "usgs",
+                    "Location": props.get("place", ""),
+                    "Mag": props.get("mag", 0),
+                    "Latitude": coords[1],
+                    "Longitude": coords[0],
+                    "Depth": coords[2] if len(coords) > 2 else 0,
+                }
+                dedup_key = "usgs:{}".format(feature.get("id", ""))
+                process_event(event_data, dedup_key=dedup_key)
         except Exception as e:
             logger.error("[USGS] 异常: %s", e)
 
