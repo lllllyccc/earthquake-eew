@@ -152,12 +152,13 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
     
     url = f"{base_push_url}/{title}/{body}"
     panel_base = (loc_cfg.get("PANEL_URL") or "http://192.0.2.10:8090").rstrip("/")
-    detail_url = f"{panel_base}/event?{urlencode({
+    detail_qs = urlencode({
         'name': loc_cfg.get('name', ''),
         'loc': location, 'mag': mag, 'lat': lat, 'lng': lng,
         'depth': depth, 'intensity': intensity, 'cd': countdown,
         'dist': distance_km, 'ts': int(time.time()), 'test': 1 if is_test else 0,
-    })}"
+    })
+    detail_url = f"{panel_base}/event?{detail_qs}"
     params = {
         "level": level,
         "volume": "5", "group": "Earthquake",
