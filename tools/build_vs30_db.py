@@ -36,8 +36,9 @@ def download(url, dst):
     subprocess.check_call(["curl", "-sL", "-C", "-", "--max-time", "900", "-o", dst, url])
 
 
-def read_grid(path):
-    """读取全球 Vs30 网格，返回 (z2d 或 None, xs, ys)。xs/ys 为经纬度一维数组。"""
+def open_grid(path):
+    """打开全球 Vs30 网格，返回 (handle, z, xs, ys)。
+    z 为可切片对象（h5py Dataset / numpy 数组），避免一次性加载全图。"""
     ext = os.path.splitext(path)[1].lower()
     if ext in (".tif", ".tiff", ".vrt"):
         import rasterio
@@ -47,31 +48,30 @@ def read_grid(path):
             w, h = ds.width, ds.height
             xs = np.linspace(left + (right - left) / w / 2, right - (right - left) / w / 2, w)
             ys = np.linspace(top - (top - bottom) / h / 2, bottom + (top - bottom) / h / 2, h)
-        return z, xs, ys
-    # 默认按 GMT grd (HDF5/netCDF) 处理
+        return None, z, xs, ys
+    # 默认按 GMT grd (HDF5) 处理：z 保持 h5py Dataset，流式读取
     import h5py
-    with h5py.File(path, "r") as f:
-        names = list(f.keys())
-        zname = "z" if "z" in names else names[0]
-        z = np.asarray(f[zname])
-        xs = np.asarray(f["x"] if "x" in names else f["lon"])
-        ys = np.asarray(f["y"] if "y" in names else f["lat"])
+    f = h5py.File(path, "r")
+    names = list(f.keys())
+    zname = "z" if "z" in names else names[0]
+    z = f[zname]
+    xs = np.asarray(f["x"] if "x" in names else f["lon"])
+    ys = np.asarray(f["y"] if "y" in names else f["lat"])
     if z.ndim != 2:
-        z = z[0] if z.ndim == 3 else z
-    return z, xs, ys
+        print("警告: 数据维度 %s，取第一层" % (z.shape,))
+    return f, z, xs, ys
 
 
-def clip_downsample(z, xs, ys, res, lat1, lat2, lng1, lng2):
-    """裁剪到中国范围并按 res(度) 降采样（块平均）。"""
+def clip_downsample(handle, z, xs, ys, res, lat1, lat2, lng1, lng2):
+    """裁剪到中国范围并按 res(度) 降采样（块平均），流式读取控制内存。"""
     # 统一为 y 从北到南的数组 (row 0 = 最北)，方便与经纬度直觉一致
-    if ys[0] < ys[-1]:
-        z = z[::-1]
+    flip_y = bool(ys[0] < ys[-1])
+    if flip_y:
         ys = ys[::-1]
     dx = float(abs(xs[1] - xs[0]))
     dy = float(abs(ys[1] - ys[0]))
-    print("原始分辨率: %.5f° x %.5f°, 尺寸 %s" % (dx, dy, z.shape))
+    print("原始分辨率: %.5f° x %.5f°" % (dx, dy))
 
-    # 直接按坐标求最近索引
     def nearest(arr, v):
         return int(np.argmin(np.abs(arr - v)))
 
@@ -81,17 +81,30 @@ def clip_downsample(z, xs, ys, res, lat1, lat2, lng1, lng2):
     j_right = nearest(xs, lng2)
     i_top, i_bot = min(i_top, i_bot), max(i_top, i_bot)
     j_left, j_right = min(j_left, j_right), max(j_left, j_right)
-    clip = z[i_top:i_bot + 1, j_left:j_right + 1]
-    print("裁剪窗口: %s (经纬度 %.2f~%.2f, %.2f~%.2f)" %
-          (clip.shape, ys[i_bot], ys[i_top], xs[j_left], xs[j_right]))
 
     k = max(1, int(round(res / min(dx, dy))))
-    h, w = clip.shape
+    h = i_bot - i_top + 1
+    w = j_right - j_left + 1
     h_cut, w_cut = h - h % k, w - w % k
-    block = clip[:h_cut, :w_cut].reshape(h_cut // k, k, w_cut // k, k)
-    out = block.mean(axis=(1, 3))
-    # 保持输出原点与步长一致
-    out_min_lat = float(ys[i_top + (h_cut - k) + (k - 1) // 2])
+    n_out = h_cut // k
+    print("裁剪窗口: %dx%d (%.2f~%.2fN, %.2f~%.2fE), 降采样 %d->%d 行, k=%d" %
+          (h, w, ys[i_bot], ys[i_top], xs[j_left], xs[j_right], h_cut, n_out, k))
+
+    out = np.empty((n_out, w_cut // k), dtype=np.float64)
+    # 逐输出行流式处理：每次读 k 行 × 裁剪列
+    nrows_total = int(z.shape[0])
+    for r in range(n_out):
+        r0 = i_top + r * k
+        if flip_y:
+            # 数据行按南->北存储；北向索引 r0 对应文件行 nrows-1-r0
+            rows = z[nrows_total - r0 - k:nrows_total - r0, j_left:j_right + 1]
+        else:
+            rows = z[r0:r0 + k, j_left:j_right + 1]
+        arr = np.asarray(rows, dtype=np.float64)[:, :w_cut]
+        col_means = arr.reshape(k, w_cut // k, k).mean(axis=2).mean(axis=0)
+        out[r] = col_means
+
+    out_min_lat = float(ys[i_top + h_cut - k + (k - 1) // 2])
     out_min_lng = float(xs[j_left + (k - 1) // 2])
     out_res = float(k * min(dx, dy))
     print("降采样: %s @ %.4f° (原点 %.3f, %.3f)" % (out.shape, out_res, out_min_lat, out_min_lng))
@@ -120,9 +133,16 @@ def main():
         sys.exit(2)
 
     t0 = time.time()
-    z, xs, ys = read_grid(src)
-    out, min_lat, min_lng, res = clip_downsample(
-        z, xs, ys, args.res, args.lat1, args.lat2, args.lng1, args.lng2)
+    handle, z, xs, ys = open_grid(src)
+    try:
+        out, min_lat, min_lng, res = clip_downsample(
+            handle, z, xs, ys, args.res, args.lat1, args.lat2, args.lng1, args.lng2)
+    finally:
+        if handle is not None:
+            try:
+                handle.close()
+            except Exception:
+                pass
 
     # 无效值 -> 0
     out = np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
