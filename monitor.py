@@ -10,6 +10,7 @@ from html import escape
 from datetime import datetime
 import socket
 import traceback
+from urllib.parse import urlencode
 from websocket import create_connection
 from fastapi import FastAPI, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -60,7 +61,8 @@ def load_config():
             "MAX_DISTANCE_KM": 1000.0,
             "SOUND_TYPE": "electronic",
             "CALL_DURATION": "0",
-            "PUSH_URL": ""
+            "PUSH_URL": "",
+            "PANEL_URL": ""
         }
     ]
     with _config_lock:
@@ -73,6 +75,7 @@ def load_config():
                             c["MAX_INTENSITY"] = 12.0
                         if "MAX_DISTANCE_KM" not in c:
                             c["MAX_DISTANCE_KM"] = 1000.0
+                        c.setdefault("PANEL_URL", "")
                     return cfg
             except Exception as e:
                 logger.error("读取配置文件失败: %s", e)
@@ -115,7 +118,7 @@ def calculate_intensity(mag, distance, depth=0):
         a, b, c, d = 2.0, 3.8, 10.0, -0.8
     return max(0, a * mag - b * math.log10(hypocentral_dist + c) + d)
 
-def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0, is_test=False):
+def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0, is_test=False, distance_km=0):
     title = f"🚨地震预警({'测试' if is_test else loc_cfg['name']})"
     body = (f"【避险通知】{location}发生{mag}级地震！\n"
             f"预计{countdown}秒后影响 {loc_cfg['name'].split('(')[0]}\n"
@@ -148,11 +151,19 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         call = "0"
     
     url = f"{base_push_url}/{title}/{body}"
+    panel_base = (loc_cfg.get("PANEL_URL") or "http://192.0.2.10:8090").rstrip("/")
+    detail_url = f"{panel_base}/event?{urlencode({
+        'name': loc_cfg.get('name', ''),
+        'loc': location, 'mag': mag, 'lat': lat, 'lng': lng,
+        'depth': depth, 'intensity': intensity, 'cd': countdown,
+        'dist': distance_km, 'ts': int(time.time()), 'test': 1 if is_test else 0,
+    })}"
     params = {
         "level": level,
         "volume": "5", "group": "Earthquake",
         "sound": sound,
-        "call": call
+        "call": call,
+        "url": detail_url
     }
     try: 
         res = requests.get(url, params=params, timeout=10)
@@ -223,7 +234,7 @@ def process_eew_data(raw_message):
             
             if triggered:
                 logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f, 倒计时%ds", loc["name"], distance, local_intensity, countdown)
-                trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth)
+                trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth, distance_km=distance)
         
         log_earthquake_event(event_data, event_results)
         ws_status["last_event"] = f"{eq_loc} M{mag}"
@@ -425,7 +436,7 @@ def backup_polling_thread():
                     
                     if triggered:
                         logger.info("[备用源] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f", loc["name"], distance, local_intensity)
-                        trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng)
+                        trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, distance_km=distance)
                 
                 backup_event = {
                     "type": "eew",
@@ -514,7 +525,7 @@ def p2pquake_websocket_thread():
                         
                         if triggered:
                             logger.info("[P2P] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f", loc["name"], distance, local_intensity)
-                            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng)
+                            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, distance_km=distance)
                     
                     p2p_event = {
                         "type": "eew",
@@ -655,6 +666,7 @@ def index():
                         <div class="form-group"><label>经度</label><input type="number" step="0.0001" name="lng" value="{c['MY_LNG']}" required></div>
                     </div>
                     <div class="form-group"><label>Bark PUSH URL</label><input type="text" name="push_url" value="{push_url_val}" required></div>
+                    <div class="form-group"><label>详情页地址</label><input type="text" name="panel_url" value="{c.get('PANEL_URL', '')}" placeholder="http://服务器IP:8090"><div style="font-size:12px;color:var(--text2);margin-top:4px;">点击推送通知跳转的详情页地址，留空使用默认 http://192.0.2.10:8090</div></div>
                     <div class="form-row">
                         <div class="form-group"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="{c['MIN_INTENSITY']}" required></div>
                         <div class="form-group"><label>烈度上限</label><input type="number" step="0.1" name="max_intensity" value="{c['MAX_INTENSITY']}" required></div>
@@ -955,6 +967,10 @@ def index():
                             <label>Bark PUSH URL</label>
                             <input type="text" name="push_url" placeholder="https://api.day.app/你的Key" required>
                         </div>
+                        <div class="form-group">
+                            <label>详情页地址</label>
+                            <input type="text" name="panel_url" placeholder="http://服务器IP:8090">
+                        </div>
                         <div class="form-row">
                             <div class="form-group"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="1.0" required></div>
                             <div class="form-group"><label>烈度上限</label><input type="number" step="0.1" name="max_intensity" value="12.0" required></div>
@@ -1064,7 +1080,7 @@ def push_server_status():
     alert_msg = f"成功向 {success_count} 个独立设备推送了服务器状态！" if success_count > 0 else "推送失败，请检查 PUSH API 配置！"
     return HTMLResponse(f'<script>alert("{escape(alert_msg)}");window.location.href="/";</script>')
 @app.post("/update/{loc_id}")
-def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...)):
+def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...), panel_url: str = Form("")):
     cfgs = load_config()
     for c in cfgs:
         if c["id"] == loc_id:
@@ -1076,18 +1092,19 @@ def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_
             c["SOUND_TYPE"] = sound
             c["CALL_DURATION"] = call
             c["PUSH_URL"] = push_url
+            c["PANEL_URL"] = panel_url
             break
     save_config(cfgs)
     return HTMLResponse(f'<script>alert("{escape("当前策略配置更新成功！")}");window.location.href="/";</script>')
 
 @app.post("/add")
-def add_loc(name: str = Form(...), lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...)):
+def add_loc(name: str = Form(...), lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...), panel_url: str = Form("")):
     cfgs = load_config()
     new_id = max([c["id"] for c in cfgs]) + 1 if cfgs else 1
     cfgs.append({
         "id": new_id, "name": name, "MY_LAT": lat, "MY_LNG": lng,
         "MIN_INTENSITY": min_intensity, "MAX_INTENSITY": max_intensity, "MAX_DISTANCE_KM": max_distance,
-        "SOUND_TYPE": sound, "CALL_DURATION": call, "PUSH_URL": push_url
+        "SOUND_TYPE": sound, "CALL_DURATION": call, "PUSH_URL": push_url, "PANEL_URL": panel_url
     })
     save_config(cfgs)
     logger.info("新增监控策略: %s (ID: %d)", name, new_id)
@@ -1112,6 +1129,98 @@ def test_loc(loc_id: int):
             alert_msg = f"【{c['name']}】分级策略测试已发送，请查收！" if success else "发送失败！"
             return HTMLResponse(f'<script>alert("{escape(alert_msg)}");window.location.href="/";</script>')
     return RedirectResponse(url="/", status_code=303)
+
+EVENT_PAGE_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>地震预警详情</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;
+         background:#1C1C1E; color:#fff; min-height:100vh; padding:24px 20px 40px; }
+  .header { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
+  .title { font-size:22px; font-weight:700; }
+  .badge { font-size:12px; padding:3px 10px; border-radius:999px; background:#FF3B30; color:#fff; font-weight:600; }
+  .sub { color:#8E8E93; font-size:14px; margin-bottom:24px; }
+  .card { background:#2C2C2E; border-radius:16px; padding:20px; margin-bottom:16px; }
+  .countdown-box { text-align:center; padding:28px 20px 22px; }
+  .countdown { font-size:96px; font-weight:800; line-height:1; font-variant-numeric:tabular-nums; color:#FF3B30; }
+  .cd-label { font-size:14px; color:#8E8E93; margin-top:10px; }
+  .cd-status { font-size:16px; color:#FF9500; margin-top:8px; min-height:22px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .item .k { font-size:12px; color:#8E8E93; margin-bottom:4px; }
+  .item .v { font-size:17px; font-weight:600; }
+  .foot { text-align:center; font-size:12px; color:#636366; margin-top:8px; line-height:1.6; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">🚨 地震预警</div>
+    <div id="badge"></div>
+  </div>
+  <div class="sub" id="loc-line"></div>
+  <div class="card countdown-box">
+    <div class="countdown" id="cd">--</div>
+    <div class="cd-label">预计到达倒计时（秒）</div>
+    <div class="cd-status" id="cd-status">加载中...</div>
+  </div>
+  <div class="card">
+    <div class="grid" id="grid"></div>
+  </div>
+  <div class="foot">数据为实时估算，请以官方发布信息为准，并立即采取避险措施。</div>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+(function () {
+  var d = JSON.parse(document.getElementById('data').textContent);
+  document.getElementById('loc-line').textContent = d.loc + (d.name ? ' · ' + d.name : '');
+  var badge = document.getElementById('badge');
+  if (d.test) { badge.textContent = '测试'; badge.className = 'badge'; }
+  var items = [];
+  function add(k, v) { items.push('<div class="item"><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'); }
+  add('震级', d.mag ? 'M' + d.mag.toFixed(1) : '—');
+  add('预估烈度', d.intensity > 0 ? d.intensity.toFixed(1) + ' 级' : '—');
+  add('距你距离', d.dist > 0 ? d.dist.toFixed(1) + ' km' : '—');
+  add('震源深度', d.depth > 0 ? d.depth.toFixed(1) + ' km' : '—');
+  add('纬度', d.lat ? d.lat.toFixed(4) : '—');
+  add('经度', d.lng ? d.lng.toFixed(4) : '—');
+  add('预警时间', d.push);
+  add('预计到达', d.arrive);
+  document.getElementById('grid').innerHTML = items.join('');
+  var target = (d.ts + d.cd) * 1000;
+  var cdEl = document.getElementById('cd');
+  var stEl = document.getElementById('cd-status');
+  function tick() {
+    var left = Math.max(0, Math.ceil((target - Date.now()) / 1000));
+    if (left > 0) {
+      cdEl.textContent = left;
+      stEl.textContent = '预计 ' + left + ' 秒后影响，请就近避险';
+    } else {
+      cdEl.textContent = '0';
+      stEl.textContent = '地震波已到达 / 预警结束';
+    }
+  }
+  setInterval(tick, 200);
+  tick();
+})();
+</script>
+</body>
+</html>"""
+
+
+@app.get("/event", response_class=HTMLResponse)
+def event_detail(name: str = "", loc: str = "", mag: float = 0, lat: float = 0, lng: float = 0,
+                 depth: float = 0, intensity: float = 0, cd: int = 0, dist: float = 0,
+                 ts: int = 0, test: int = 0):
+    data = {
+        "name": name, "loc": loc or "未知", "mag": mag, "lat": lat, "lng": lng,
+        "depth": depth, "intensity": intensity, "cd": cd, "dist": dist, "ts": ts,
+        "test": test,
+        "push": datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else "—",
+        "arrive": datetime.fromtimestamp(ts + cd).strftime("%H:%M:%S") if ts and cd else "—",
+    }
+    return HTMLResponse(EVENT_PAGE_HTML.replace("__DATA__", json.dumps(data, ensure_ascii=False)))
 
 EVENT_LOG_PATH = os.path.expanduser("~/earthquake-eew/earthquake_events.json")
 

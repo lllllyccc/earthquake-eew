@@ -5,6 +5,7 @@
 """
 import json, math, time, socket, logging, threading, requests, os, sys, traceback
 from datetime import datetime
+from urllib.parse import urlencode
 from websocket import create_connection
 
 # ==== 配置 ====
@@ -87,7 +88,7 @@ def calculate_intensity(mag, distance, depth=0):
     else: a, b, c, d = 2.0, 3.8, 10.0, -0.8
     return max(0, a * mag - b * math.log10(hypocentral_dist + c) + d)
 
-def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0, is_test=False):
+def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0, is_test=False, distance_km=0):
     title = f"🚨地震预警({'测试' if is_test else loc_cfg['name']})"
     body = (f"【避险通知】{location}发生{mag}级地震！\n"
             f"预计{countdown}秒后影响 {loc_cfg['name'].split('(')[0]}\n"
@@ -109,7 +110,14 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
     else:
         level, sound, call = "active", sound_type, "0"
     url = f"{base_push_url}/{title}/{body}"
-    params = {"level": level, "volume": "5", "group": "Earthquake", "sound": sound, "call": call}
+    panel_base = (loc_cfg.get("PANEL_URL") or "http://192.0.2.10:8090").rstrip("/")
+    detail_url = f"{panel_base}/event?{urlencode({
+        'name': loc_cfg.get('name', ''),
+        'loc': location, 'mag': mag, 'lat': lat, 'lng': lng,
+        'depth': depth, 'intensity': intensity, 'cd': countdown,
+        'dist': distance_km, 'ts': int(time.time()), 'test': 1 if is_test else 0,
+    })}"
+    params = {"level": level, "volume": "5", "group": "Earthquake", "sound": sound, "call": call, "url": detail_url}
     try:
         res = requests.get(url, params=params, timeout=10)
         return res.status_code == 200
@@ -270,7 +278,7 @@ def process_event(event_data, dedup_key=None):
         triggered = (min_i <= local_intensity <= max_i or (distance < 50 and min_i <= local_intensity)) and countdown > 0 and distance <= max_distance
         event_results.append({"strategy": loc["name"], "distance_km": round(distance,1), "local_intensity": round(local_intensity,1), "countdown_s": countdown, "triggered": triggered})
         if triggered:
-            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth)
+            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth, distance_km=distance)
 
     SharedState.update_status({"last_event": "{} M{}".format(eq_loc, mag)})
     log_earthquake_event(event_data, event_results, is_final=is_final)
