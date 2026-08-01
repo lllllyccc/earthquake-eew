@@ -180,6 +180,20 @@ def log_earthquake_event(event_data, results, is_final=False):
 # ==== 地震事件处理 ====
 processed_events = set()
 MAX_PROCESSED = 1000
+_trigger_log = {}   # event_key -> set(已推送策略名)，用于“后续报重算但不重复推送”
+
+
+def _should_push(key, strategy_name):
+    """首次触发推送；同一事件的后续报只对“新达到阈值”的策略补推，避免重复打扰。"""
+    if not key:
+        return True
+    pushed = _trigger_log.setdefault(key, set())
+    if strategy_name in pushed:
+        return False
+    pushed.add(strategy_name)
+    if len(_trigger_log) > 500:
+        _trigger_log.clear()
+    return True
 
 def process_eqlist(event_data):
     """处理 wolfx 地震列表（cenc_eqlist/jma_eqlist）：仅记录日志，不触发预警推送"""
@@ -200,6 +214,7 @@ def process_eqlist(event_data):
             eq_lat = parse_magnitude(eq.get("latitude", 0))
             eq_lng = parse_magnitude(eq.get("longitude", 0))
             mag = parse_magnitude(eq.get("magnitude", 0))
+            mag, _mag_type = normalize_magnitude(mag, msg_type)
             eq_loc = eq.get("location") or eq.get("placeName") or "未知"
             depth = parse_depth(eq.get("depth", 0))
 
@@ -261,6 +276,7 @@ def process_event(event_data, dedup_key=None):
     eq_lat = parse_magnitude(event_data.get("Latitude", 0))
     eq_lng = parse_magnitude(event_data.get("Longitude", 0))
     mag = parse_magnitude(event_data.get("Magnitude", event_data.get("Magunitude", event_data.get("Mag", 0))))
+    mag, _mag_type = normalize_magnitude(mag, api_source)
     eq_loc = event_data.get("HypoCenter") or event_data.get("Hypocenter") or event_data.get("Location") or "未知"
     depth = parse_depth(event_data.get("Depth", 0))
     event_id = str(event_data.get("EventID") or event_data.get("ID") or event_data.get("id") or "")
@@ -271,22 +287,23 @@ def process_event(event_data, dedup_key=None):
         logger.warning("跳过无效地震数据: %s M%.1f (%.2f, %.2f)", eq_loc, mag, eq_lat, eq_lng)
         return event_results
 
-    # 同一事件按 EventID 去重（P2P/USGS 通过 dedup_key 传入），避免重复触发
+    # 同一事件按 EventID 去重（P2P/USGS 通过 dedup_key 传入）：
+    # 后续报“重算并记录”，不重复推送（_should_push 控制）
     key = dedup_key or ("eew:" + event_id if event_id else None)
+    is_repeat = bool(key) and key in processed_events
     if key:
-        if key in processed_events:
-            logger.info("EEW 重复事件跳过: %s (isFinal=%s)", key, is_final)
-            return event_results
         processed_events.add(key)
         if len(processed_events) > MAX_PROCESSED:
             processed_events.clear()
+    if is_repeat:
+        logger.info("EEW 后续报重算: %s (isFinal=%s)", key, is_final)
 
     if is_cancel:
         logger.info("EEW 取消报跳过: %s", eq_loc)
         return event_results
 
-    logger.info("EEW [%s]: %s M%.1f depth=%skm%s", api_source, eq_loc, mag, depth, " (最终报)" if is_final else "")
-    log_ws_event("INFO", "EEW [{}]: {} M{} depth={}km{}".format(api_source, eq_loc, mag, depth, " (最终报)" if is_final else ""))
+    logger.info("EEW [%s]: %s M%.1f(%s) depth=%skm%s", api_source, eq_loc, mag, _mag_type, depth, " (最终报)" if is_final else "")
+    log_ws_event("INFO", "EEW [{}]: {} M{}({}) depth={}km{}".format(api_source, eq_loc, mag, _mag_type, depth, " (最终报)" if is_final else ""))
 
     for loc in SharedState.get_config():
         local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth)
@@ -311,7 +328,7 @@ def process_event(event_data, dedup_key=None):
             "rupture_km": ires["rupture_km"],
             "triggered": triggered,
         })
-        if triggered:
+        if triggered and _should_push(key, loc["name"]):
             logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²), 倒计时%ds",
                         loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"], countdown)
             trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth, distance_km=distance)

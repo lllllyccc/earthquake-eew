@@ -21,6 +21,7 @@ from intensity_engine import (
     estimate_intensity as engine_estimate_intensity,
     grid_intensity as engine_grid_intensity,
     prune_bounds as engine_prune_bounds,
+    normalize_magnitude as engine_normalize_magnitude,
 )
 
 logging.basicConfig(
@@ -220,6 +221,7 @@ def process_eew_data(raw_message):
         eq_lat = float(event_data.get("Latitude", 0))
         eq_lng = float(event_data.get("Longitude", 0))
         mag = float(event_data.get("Magnitude", event_data.get("Mag", 0)))
+        mag, _mag_type = engine_normalize_magnitude(mag, api_source)
         eq_loc = event_data.get("HypoCenter", event_data.get("Location", "未知"))
         depth = float(event_data.get("Depth", 0) or 0)
         logger.info("收到EEW [%s]: %s %.1f级 (%.2f, %.2f) 深度%skm", api_source, eq_loc, mag, eq_lat, eq_lng, depth)
@@ -284,6 +286,7 @@ def process_eew_data(raw_message):
                 eq_lat = float(eq_data.get("latitude", 0))
                 eq_lng = float(eq_data.get("longitude", 0))
                 mag = float(eq_data.get("magnitude", 0))
+                mag, _mag_type = engine_normalize_magnitude(mag, msg_type)
                 eq_loc = eq_data.get("location", "未知")
                 depth = float(eq_data.get("depth", 0) or 0)
                 logger.info("收到地震信息 [%s]: %s M%.1f 深度%skm", msg_type, eq_loc, mag, depth)
@@ -431,6 +434,7 @@ def backup_polling_thread():
                 eq_lat = coords[1]
                 eq_lng = coords[0]
                 mag = props.get("mag", 0)
+                mag, _mag_type = engine_normalize_magnitude(mag, "usgs_backup")
                 eq_loc = props.get("place", "未知")
                 eq_time = props.get("time", 0) / 1000
                 eq_depth = coords[2] if len(coords) > 2 else 0
@@ -527,6 +531,7 @@ def p2pquake_websocket_thread():
                     eq_lat = hypocenter.get("latitude", 0)
                     eq_lng = hypocenter.get("longitude", 0)
                     mag = hypocenter.get("magnitude", 0)
+                    mag, _mag_type = engine_normalize_magnitude(mag, "p2pquake")
                     eq_loc = hypocenter.get("name", "日本近海")
                     eq_depth = hypocenter.get("depth", 0)
                     max_scale = eq.get("maxScale", 0)
