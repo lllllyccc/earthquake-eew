@@ -220,7 +220,7 @@ def process_eqlist(event_data):
             for loc in SharedState.get_config():
                 local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth)
                 distance = ires["dist_km"]
-                countdown = int(distance / S_WAVE_SPEED)
+                countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
                 event_results.append({
                     "strategy": loc["name"],
                     "distance_km": round(distance, 1),
@@ -231,6 +231,9 @@ def process_eqlist(event_data):
                     "zone": ires["zone"],
                     "vs30": ires["vs30"],
                     "far_field": ires["far_field"],
+                    "r_used_km": ires["r_used_km"],
+                    "source_model": ires["source_model"],
+                    "rupture_km": ires["rupture_km"],
                     "triggered": False,  # 列表数据仅记录，不触发预警
                 })
             log_earthquake_event(list_event, event_results)
@@ -288,11 +291,11 @@ def process_event(event_data, dedup_key=None):
     for loc in SharedState.get_config():
         local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth)
         distance = ires["dist_km"]
-        countdown = int(distance / S_WAVE_SPEED)
+        countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
         min_i = float(loc["MIN_INTENSITY"])
         max_i = float(loc["MAX_INTENSITY"])
         max_distance = float(loc.get("MAX_DISTANCE_KM", MAX_DISTANCE_KM))
-        triggered = (min_i <= local_intensity <= max_i or (distance < 50 and min_i <= local_intensity)) and countdown > 0 and distance <= max_distance
+        triggered = (min_i <= local_intensity <= max_i or (ires["r_used_km"] < 50 and min_i <= local_intensity)) and countdown > 0 and distance <= max_distance
         event_results.append({
             "strategy": loc["name"],
             "distance_km": round(distance, 1),
@@ -303,6 +306,9 @@ def process_event(event_data, dedup_key=None):
             "zone": ires["zone"],
             "vs30": ires["vs30"],
             "far_field": ires["far_field"],
+            "r_used_km": ires["r_used_km"],
+            "source_model": ires["source_model"],
+            "rupture_km": ires["rupture_km"],
             "triggered": triggered,
         })
         if triggered:

@@ -10,10 +10,17 @@
        官方适用范围 M=4.5~8.0（中强地震区 4.5~7.0）、R=0~200km、基岩场地。
   2) 远场策略（外推+截断）: R>FAR_FIELD_KM 时继续用同一公式外推衰减；
        当外推 PGA 低于 PGA_FLOOR_CM_S2 时截断为“无感”(0)。
-  3) 场地效应: Vs30 -> NEHRP 类 PGA 放大系数（弱震动线性段，对数连续插值）。
-  4) ML 残差（二期预留）: models/intensity_residual.onnx 存在时用 onnxruntime 修正
+  3) 震源模型双模式（M>=7）: 点源（R=震中距）或线源（R_rup=点到破裂线段最短距离）。
+       破裂长度默认 Wells-Coppersmith(1994): log10(RLD)=0.59*M-2.44；
+       走向来自区域断层方向库（data/faults.json 可扩展），未命中时回退径向近似
+       R_rup = max(0, R - L/2)（保守不漏报）。
+  4) 近场饱和: M>=SATURATION_MAG(7.5) 时 PGA clamp 到 1.2g（1176 cm/s²）。
+  5) 场地效应: Vs30 -> NEHRP 类 PGA 放大系数（弱震动线性段，对数连续插值）。
+  6) 动态剪枝: M<7 圆形剪枝；M>=7 沿破裂走向膨胀矩形剪枝；
+       低于 PRUNE_INTENSITY(1.5) 的点不参与计算并返回 0（无感）。
+  7) ML 残差（二期预留）: models/intensity_residual.onnx 存在时用 onnxruntime 修正
        lg(PGA) 残差；文件不存在时残差=0，纯物理预测。
-  5) 国标映射: GB/T 17742-2020 附录A
+  8) 国标映射: GB/T 17742-2020 附录A
        I_A = 3.17*lg(PGA[m/s^2]) + 6.59
        I_V = 3.00*lg(PGV[m/s])   + 9.77
        |I_A - I_V| <= 1.0 -> 取平均；否则核查后取较大值。
@@ -40,6 +47,17 @@ FAR_FIELD_KM = float(os.environ.get("EEW_FAR_FIELD_KM", "200"))      # 模型标
 PGA_FLOOR_CM_S2 = float(os.environ.get("EEW_PGA_FLOOR_CM_S2", "0.5"))  # 外推截断阈值
 MAX_R_KM = float(os.environ.get("EEW_MAX_R_KM", "1000"))             # 超过该距离直接无感
 DEFAULT_VS30 = float(os.environ.get("EEW_DEFAULT_VS30", "500"))      # 缺省 Vs30（基岩，与先验一致）
+
+# ---- M>=7 线源模型 / 近场饱和 / 剪枝 ----
+LINE_SOURCE_MAG = float(os.environ.get("EEW_LINE_SOURCE_MAG", "7.0"))    # 线源触发震级
+RUPTURE_A = float(os.environ.get("EEW_RUPTURE_A", "-2.44"))              # Wells-Coppersmith(1994):
+RUPTURE_B = float(os.environ.get("EEW_RUPTURE_B", "0.59"))               # log10(RLD)=B*M+A, RLD为地下破裂长度km
+ABSORPTION_D = float(os.environ.get("EEW_ABSORPTION_D", "0.0"))          # 高频介质吸收项 -D*Rhyp（默认关）
+PGA_MAX_CM_S2 = float(os.environ.get("EEW_PGA_MAX_CM_S2", "1176"))       # 近场 PGA 物理上限 1.2g
+SATURATION_MAG = float(os.environ.get("EEW_SATURATION_MAG", "7.5"))      # 启用近场饱和的最低震级
+PRUNE_INTENSITY = float(os.environ.get("EEW_PRUNE_INTENSITY", "1.5"))    # 剪枝/无感阈值
+NO_FEEL_INTENSITY = float(os.environ.get("EEW_NO_FEEL_INTENSITY", "1.5"))# 低于此标记为“无感”
+INTENSITY_FLOOR = float(os.environ.get("EEW_INTENSITY_FLOOR", "0.0"))    # 烈度物理下限（不改策略阈值）
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 VS30_BIN = os.environ.get("EEW_VS30_FILE", os.path.join(_BASE_DIR, "data", "vs30_china.bin"))
@@ -181,6 +199,94 @@ def zone_for(lat, lng, override=None):
     return ZONE_MODERATE
 
 
+# ==================== 区域断层方向库 + 线源模型 ====================
+# 条目: (名称, lat_min, lat_max, lng_min, lng_max, 走向/方位角°北偏东)
+# 示例走向为近似值，可用 data/faults.json 追加/覆盖；未命中时回退“径向线源”保守近似。
+FAULT_STRIKES_DEFAULT = [
+    ("龙门山断裂带", 30.0, 34.0, 102.5, 105.8, 45.0),
+    ("鲜水河断裂带", 29.0, 32.5, 100.0, 102.5, 135.0),
+    ("安宁河-则木河断裂", 26.0, 29.5, 101.5, 103.2, 10.0),
+    ("小江断裂带", 23.0, 26.5, 102.5, 104.5, 10.0),
+    ("红河断裂带", 22.0, 26.0, 100.0, 103.5, 135.0),
+]
+_fault_db = None
+
+
+def _load_fault_db():
+    global _fault_db
+    if _fault_db is not None:
+        return _fault_db
+    db = list(FAULT_STRIKES_DEFAULT)
+    p = os.path.join(_BASE_DIR, "data", "faults.json")
+    if os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                extra = json.load(f)
+            if isinstance(extra, list):
+                for item in extra:
+                    if isinstance(item, (list, tuple)) and len(item) == 6:
+                        db.append(tuple(item))
+        except Exception as e:
+            print("[intensity_engine] faults.json 加载失败: %s" % e)
+    _fault_db = db
+    return _fault_db
+
+
+def strike_for(lat, lng):
+    """查询震中所在断裂带走向；未命中返回 (None, None)。"""
+    for name, la1, la2, lo1, lo2, strike in _load_fault_db():
+        if la1 <= lat <= la2 and lo1 <= lng <= lo2:
+            return float(strike), name
+    return None, None
+
+
+def rupture_length_km(mag):
+    """由震级估计破裂长度（km），默认 Wells-Coppersmith(1994) 全类型地下破裂长度。"""
+    return 10.0 ** (RUPTURE_B * float(mag) + RUPTURE_A)
+
+
+def _seg_endpoints(eq_lat, eq_lng, half_len_km, strike):
+    """破裂线段两端点（走向方位角°北偏东，围绕震中对称）。"""
+    az = math.radians(strike)
+    dlat = half_len_km * math.cos(az) / 111.32
+    dlng = half_len_km * math.sin(az) / (111.32 * math.cos(math.radians(eq_lat)))
+    return (eq_lat + dlat, eq_lng + dlng), (eq_lat - dlat, eq_lng - dlng)
+
+
+def dist_to_segment_km(lat, lng, eq_lat, eq_lng, length_km, strike):
+    """点到破裂线段的最短距离（km）。局部等距投影（≤300km 线段精度足够）。"""
+    a, b = _seg_endpoints(eq_lat, eq_lng, length_km / 2.0, strike)
+    lat0, lng0 = eq_lat, eq_lng
+    kx = 111.32 * math.cos(math.radians(lat0))
+    ax, ay = (a[1] - lng0) * kx, (a[0] - lat0) * 111.32
+    bx, by = (b[1] - lng0) * kx, (b[0] - lat0) * 111.32
+    px, py = (lng - lng0) * kx, (lat - lat0) * 111.32
+    dx, dy = bx - ax, by - ay
+    if dx == 0.0 and dy == 0.0:
+        return math.hypot(px - ax, py - ay)
+    t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)
+    t = max(0.0, min(1.0, t))
+    cx, cy = ax + t * dx, ay + t * dy
+    return math.hypot(px - cx, py - cy)
+
+
+def _dist_to_segment_vec(lats, lngs, eq_lat, eq_lng, length_km, strike):
+    """向量化点到线段距离（numpy），供网格批处理。"""
+    a, b = _seg_endpoints(eq_lat, eq_lng, length_km / 2.0, strike)
+    lat0, lng0 = eq_lat, eq_lng
+    kx = 111.32 * math.cos(math.radians(lat0))
+    ax, ay = (a[1] - lng0) * kx, (a[0] - lat0) * 111.32
+    bx, by = (b[1] - lng0) * kx, (b[0] - lat0) * 111.32
+    px = (lngs - lng0) * kx
+    py = (lats - lat0) * 111.32
+    dx, dy = bx - ax, by - ay
+    denom = dx * dx + dy * dy
+    t = np.clip(((px - ax) * dx + (py - ay) * dy) / denom, 0.0, 1.0)
+    cx = ax + t * dx
+    cy = ay + t * dy
+    return np.hypot(px - cx, py - cy)
+
+
 def attenuation_pga_pgv(zone, mag, epicentral_km, axis="long"):
     """GB18306-2015 表4/表5：返回 (PGA cm/s^2, PGV cm/s)。
     R 为震中距（km），M 为面波震级。"""
@@ -314,9 +420,10 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
         axis       : "long"/"short"，默认长轴（俞言祥建议：震中距近似用长轴）
         mag_ms     : 可选面波震级（缺省用 mag）
 
-    返回 dict:
-        intensity, zone, vs30_used, amp_factor, pga_cm_s2, pgv_cm_s,
-        ia, iv, rhyp_km, dist_km, far_field, truncated, ml_residual
+    震源模型：
+      - M < LINE_SOURCE_MAG(7.0)：点源，用震中距 R。
+      - M >= 7.0：线源。优先用区域断层方向库走向计算 R_rup（点到破裂线段距离）；
+        未命中走向时回退“径向线源”保守近似 R_rup = max(0, R − L/2)。
     """
     dist = calculate_distance(eq_lat, eq_lng, target_lat, target_lng)
     rhyp = math.sqrt(dist ** 2 + depth ** 2)
@@ -328,31 +435,62 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
 
     ml_res = _ml_residual(m, rhyp, vs30_used, float(depth))
 
-    if dist > MAX_R_KM:
-        return _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
-                       0.0, 0.0, 0.0, 0.0, 0.0, far_field=dist > FAR_FIELD_KM, truncated=True)
+    # ---- 震源模型选择：点源 / 线源 ----
+    source_model = "point"
+    r_used = dist
+    rupture = 0.0
+    strike = None
+    fault_name = None
+    if m >= LINE_SOURCE_MAG:
+        rupture = rupture_length_km(m)
+        strike, fault_name = strike_for(eq_lat, eq_lng)
+        if strike is not None:
+            r_used = dist_to_segment_km(target_lat, target_lng, eq_lat, eq_lng, rupture, strike)
+            source_model = "line"
+        else:
+            r_used = max(0.0, dist - rupture / 2.0)
+            source_model = "line_radial"
 
-    pga_rock, pgv_rock = attenuation_pga_pgv(zone_used, m, dist, axis=axis)
+    if r_used > MAX_R_KM:
+        return _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
+                       0.0, 0.0, 0.0, 0.0, 0.0, far_field=r_used > FAR_FIELD_KM, truncated=True,
+                       r_used=r_used, source_model=source_model, rupture=rupture,
+                       strike=strike, fault_name=fault_name)
+
+    pga_rock, pgv_rock = attenuation_pga_pgv(zone_used, m, r_used, axis=axis)
+    # 高频介质吸收项 -D*Rhyp（默认关闭，D=0）
+    if ABSORPTION_D:
+        absorb = 10.0 ** (-ABSORPTION_D * rhyp)
+        pga_rock *= absorb
+        pgv_rock *= absorb
     # 先验为基岩；场地放大作用于 PGA（速度按比例放大，简单处理）
     pga = pga_rock * amp
     pgv = pgv_rock * amp
+    # 近场 PGA 物理饱和（M >= SATURATION_MAG 时 clamp 到 1.2g）
+    if m >= SATURATION_MAG:
+        pga = min(pga, PGA_MAX_CM_S2)
 
     # ML 残差修正 lg(PGA)（二期，默认 0）
     if ml_res != 0.0:
         pga = max(1e-6, pga * (10 ** ml_res))
 
-    far_field = dist > FAR_FIELD_KM
+    far_field = r_used > FAR_FIELD_KM
     truncated = far_field and pga < PGA_FLOOR_CM_S2
     if truncated:
         pga = pgv = 0.0
 
     intensity, ia, iv = gb17742_intensity(pga, pgv)
     return _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
-                   intensity, ia, iv, pga, pgv, far_field=far_field, truncated=truncated)
+                   intensity, ia, iv, pga, pgv, far_field=far_field, truncated=truncated,
+                   r_used=r_used, source_model=source_model, rupture=rupture,
+                   strike=strike, fault_name=fault_name)
 
 
 def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
-            intensity, ia, iv, pga, pgv, far_field=False, truncated=False):
+            intensity, ia, iv, pga, pgv, far_field=False, truncated=False,
+            r_used=None, source_model="point", rupture=0.0, strike=None, fault_name=None):
+    no_feel = intensity < NO_FEEL_INTENSITY
+    intensity = max(INTENSITY_FLOOR, min(12.0, intensity))
     return {
         "intensity": round(intensity, 2),
         "ia": round(ia, 2),
@@ -364,6 +502,12 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
         "amp_factor": round(amp, 3),
         "dist_km": round(dist, 1),
         "rhyp_km": round(rhyp, 1),
+        "r_used_km": round(r_used if r_used is not None else dist, 1),
+        "source_model": source_model,
+        "rupture_km": round(rupture, 1),
+        "strike": strike,
+        "fault_name": fault_name,
+        "no_feel": no_feel,
         "far_field": far_field,
         "truncated": truncated,
         "ml_residual": round(ml_res, 4),
@@ -378,10 +522,68 @@ def calculate_intensity(mag, distance, depth=0):
     amp = site_factor(DEFAULT_VS30)
     pga = pga_rock * amp
     pgv = pgv_rock * amp
+    if float(mag) >= SATURATION_MAG:
+        pga = min(pga, PGA_MAX_CM_S2)
     if distance > FAR_FIELD_KM and pga < PGA_FLOOR_CM_S2:
         pga = pgv = 0.0
     intensity, _, _ = gb17742_intensity(pga, pgv)
-    return max(0.0, intensity)
+    return max(INTENSITY_FLOOR, min(12.0, intensity))
+
+
+def _prune_radius(mag, eq_lat, eq_lng, depth):
+    """剪枝半径（km）：该半径处烈度衰减到 PRUNE_INTENSITY 以下。
+    用震中所在分区 + 默认 Vs30 保守估算（只用于界定计算范围，不影响结果）。"""
+    zone = zone_for(eq_lat, eq_lng)
+    m = float(mag)
+
+    def _f(r):
+        pga_rock, pgv_rock = attenuation_pga_pgv(zone, m, r)
+        if ABSORPTION_D:
+            rhyp = math.sqrt(r * r + depth * depth)
+            pga_rock *= 10.0 ** (-ABSORPTION_D * rhyp)
+            pgv_rock *= 10.0 ** (-ABSORPTION_D * rhyp)
+        pga = pga_rock * site_factor(DEFAULT_VS30)
+        pgv = pgv_rock * site_factor(DEFAULT_VS30)
+        if m >= SATURATION_MAG:
+            pga = min(pga, PGA_MAX_CM_S2)
+        intensity, _, _ = gb17742_intensity(pga, pgv)
+        return intensity
+
+    lo, hi = 0.0, 3000.0
+    if _f(hi) > PRUNE_INTENSITY:
+        return hi
+    for _ in range(28):
+        mid = (lo + hi) / 2.0
+        if _f(mid) > PRUNE_INTENSITY:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def prune_bounds(mag, eq_lat, eq_lng, depth, pad_deg=0.3):
+    """动态剪枝边界 (lat1, lng1, lat2, lng2)：
+      - M<7：以震中为圆心的方形（圆形剪枝）。
+      - M>=7 且有走向：沿破裂线段两端膨胀的矩形框（避免汶川式 300km 极灾区被圆形误杀）。
+      - M>=7 无走向：径向线源，仍用圆形但半径加半破裂长。
+    """
+    rmax = _prune_radius(mag, eq_lat, eq_lng, depth)
+    m = float(mag)
+    reach = rmax + pad_deg * 111.32
+    if m >= LINE_SOURCE_MAG:
+        rupture = rupture_length_km(m)
+        strike, _ = strike_for(eq_lat, eq_lng)
+        if strike is not None:
+            a, b = _seg_endpoints(eq_lat, eq_lng, rupture / 2.0, strike)
+            lats = [a[0], b[0]]
+            lngs = [a[1], b[1]]
+            dlat = reach / 111.32
+            dlng = reach / (111.32 * math.cos(math.radians(eq_lat)))
+            return (min(lats) - dlat, min(lngs) - dlng, max(lats) + dlat, max(lngs) + dlng)
+        reach += rupture / 2.0
+    d = reach / 111.32
+    dl = reach / (111.32 * math.cos(math.radians(eq_lat)))
+    return (eq_lat - d, eq_lng - dl, eq_lat + d, eq_lng + dl)
 
 
 # ==================== 网格化批量计算 ====================
@@ -412,6 +614,22 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
     a = np.sin(dphi / 2) ** 2 + np.cos(phi1) * np.cos(phi2) * np.sin(dlng / 2) ** 2
     dist = 2 * np.arcsin(np.sqrt(a)) * 6371
 
+    # ---- 震源模型 / 动态剪枝：计算有效距离 r_used 与参与网格的掩码 ----
+    m = float(mag)
+    r_used = dist
+    src_model = "point"
+    if m >= LINE_SOURCE_MAG:
+        rupture = rupture_length_km(m)
+        strike, fault_name = strike_for(eq_lat, eq_lng)
+        if strike is not None:
+            r_used = _dist_to_segment_vec(flat_lats, flat_lngs, eq_lat, eq_lng, rupture, strike)
+            src_model = "line"
+        else:
+            r_used = np.maximum(0.0, dist - rupture / 2.0)
+            src_model = "line_radial"
+    rmax = _prune_radius(m, eq_lat, eq_lng, float(depth))
+    active = r_used <= rmax
+
     # 分区（向量化射线法，默认中强地震区）
     zone_idx = np.full(dist.shape, ZONE_MODERATE, dtype="U8")
     for name, polys in _zone_polys_list():
@@ -427,12 +645,15 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
     else:
         vs = _vs30_batch_vectorized(flat_lats, flat_lngs)
 
-    intensity = _vectorized_pipeline(float(mag), dist, vs, zone_idx)
+    intensity = _vectorized_pipeline(m, r_used, vs, zone_idx, depth=float(depth))
+    intensity[~active] = 0.0
     intensity = intensity.reshape(LATS.shape)
     return intensity, {
         "lats": lats.tolist(), "lngs": lngs.tolist(),
         "rows": int(LATS.shape[0]), "cols": int(LATS.shape[1]),
         "res_km": res_km,
+        "source_model": src_model,
+        "prune_radius_km": round(rmax, 1),
     }
 
 
@@ -472,10 +693,10 @@ def _vs30_batch_vectorized(lats, lngs):
     return out
 
 
-def _vectorized_pipeline(mag, dist_km, vs30s, zone_idx):
+def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0):
     amp = _site_factor_vec(vs30s)
-    pga = np.zeros(dist_km.shape, dtype=np.float64)
-    pgv = np.zeros(dist_km.shape, dtype=np.float64)
+    pga = np.zeros(r_used_km.shape, dtype=np.float64)
+    pgv = np.zeros(r_used_km.shape, dtype=np.float64)
     for zn in np.unique(zone_idx):
         m = zone_idx == zn
         if not m.any():
@@ -488,13 +709,22 @@ def _vectorized_pipeline(mag, dist_km, vs30s, zone_idx):
         else:
             a_p, b_p = c_p[_HI], c_p[_HI_B]
             a_v, b_v = c_v[_HI], c_v[_HI_B]
-        r_p = dist_km[m] + c_p[_D] * math.exp(c_p[_E] * mag)
-        r_v = dist_km[m] + c_v[_D] * math.exp(c_v[_E] * mag)
+        r_p = r_used_km[m] + c_p[_D] * math.exp(c_p[_E] * mag)
+        r_v = r_used_km[m] + c_v[_D] * math.exp(c_v[_E] * mag)
         pga[m] = 10 ** (a_p + b_p * mag + c_p[_C] * np.log10(r_p))
         pgv[m] = 10 ** (a_v + b_v * mag + c_v[_C] * np.log10(r_v))
+    # 高频介质吸收项 -D*Rhyp（默认关）
+    if ABSORPTION_D:
+        rhyp = np.sqrt(r_used_km ** 2 + depth ** 2)
+        absorb = 10.0 ** (-ABSORPTION_D * rhyp)
+        pga *= absorb
+        pgv *= absorb
     pga *= amp
     pgv *= amp
-    far = dist_km > FAR_FIELD_KM
+    # 近场 PGA 物理饱和
+    if mag >= SATURATION_MAG:
+        pga = np.minimum(pga, PGA_MAX_CM_S2)
+    far = r_used_km > FAR_FIELD_KM
     trunc = far & (pga < PGA_FLOOR_CM_S2)
     pga[trunc] = 0.0
     pgv[trunc] = 0.0
@@ -504,7 +734,7 @@ def _vectorized_pipeline(mag, dist_km, vs30s, zone_idx):
     iv = 3.00 * np.log10(pgv_si) + 9.77
     diff_ok = np.abs(ia - iv) <= 1.0
     intensity = np.where(diff_ok, (ia + iv) / 2.0, np.maximum(ia, iv))
-    return np.clip(intensity, 0.0, 12.0)
+    return np.clip(intensity, INTENSITY_FLOOR, 12.0)
 
 
 def _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2, res_km, zone):

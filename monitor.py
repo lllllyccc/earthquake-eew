@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from intensity_engine import (
     estimate_intensity as engine_estimate_intensity,
     grid_intensity as engine_grid_intensity,
+    prune_bounds as engine_prune_bounds,
 )
 
 logging.basicConfig(
@@ -227,13 +228,13 @@ def process_eew_data(raw_message):
         for loc in locations_list:
             local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth)
             distance = ires["dist_km"]
-            countdown = int(distance / S_WAVE_SPEED)
+            countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
             
             min_i = float(loc["MIN_INTENSITY"])
             max_i = float(loc["MAX_INTENSITY"])
             
             in_range = min_i <= local_intensity <= max_i
-            is_close_quake = distance < 50 and min_i <= local_intensity
+            is_close_quake = ires["r_used_km"] < 50 and min_i <= local_intensity
             triggered = (in_range or is_close_quake) and countdown > 0
             
             event_results.append({
@@ -246,6 +247,9 @@ def process_eew_data(raw_message):
                 "zone": ires["zone"],
                 "vs30": ires["vs30"],
                 "far_field": ires["far_field"],
+                "r_used_km": ires["r_used_km"],
+                "source_model": ires["source_model"],
+                "rupture_km": ires["rupture_km"],
                 "triggered": triggered
             })
             
@@ -293,7 +297,7 @@ def process_eew_data(raw_message):
                 for loc in locations_list:
                     local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth)
                     distance = ires["dist_km"]
-                    countdown = int(distance / S_WAVE_SPEED)
+                    countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
                     
                     event_results.append({
                         "strategy": loc["name"],
@@ -305,6 +309,9 @@ def process_eew_data(raw_message):
                         "zone": ires["zone"],
                         "vs30": ires["vs30"],
                         "far_field": ires["far_field"],
+                        "r_used_km": ires["r_used_km"],
+                        "source_model": ires["source_model"],
+                        "rupture_km": ires["rupture_km"],
                         "triggered": False
                     })
                 
@@ -441,13 +448,13 @@ def backup_polling_thread():
                 for loc in locations_list:
                     local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, eq_depth)
                     distance = ires["dist_km"]
-                    countdown = int(distance / S_WAVE_SPEED)
+                    countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
                     
                     min_i = float(loc["MIN_INTENSITY"])
                     max_i = float(loc["MAX_INTENSITY"])
                     
                     in_range = min_i <= local_intensity <= max_i
-                    is_close_quake = distance < 50 and min_i <= local_intensity
+                    is_close_quake = ires["r_used_km"] < 50 and min_i <= local_intensity
                     triggered = (in_range or is_close_quake) and countdown > 0
                     
                     event_results.append({
@@ -460,6 +467,9 @@ def backup_polling_thread():
                         "zone": ires["zone"],
                         "vs30": ires["vs30"],
                         "far_field": ires["far_field"],
+                        "r_used_km": ires["r_used_km"],
+                        "source_model": ires["source_model"],
+                        "rupture_km": ires["rupture_km"],
                         "triggered": triggered
                     })
                     
@@ -538,13 +548,13 @@ def p2pquake_websocket_thread():
                     for loc in locations_list:
                         local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, eq_depth)
                         distance = ires["dist_km"]
-                        countdown = int(distance / S_WAVE_SPEED)
+                        countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
                         
                         min_i = float(loc["MIN_INTENSITY"])
                         max_i = float(loc["MAX_INTENSITY"])
                         
                         in_range = min_i <= local_intensity <= max_i
-                        is_close_quake = distance < 50 and min_i <= local_intensity
+                        is_close_quake = ires["r_used_km"] < 50 and min_i <= local_intensity
                         triggered = (in_range or is_close_quake) and countdown > 0
                         
                         event_results.append({
@@ -557,6 +567,9 @@ def p2pquake_websocket_thread():
                             "zone": ires["zone"],
                             "vs30": ires["vs30"],
                             "far_field": ires["far_field"],
+                            "r_used_km": ires["r_used_km"],
+                            "source_model": ires["source_model"],
+                            "rupture_km": ires["rupture_km"],
                             "triggered": triggered
                         })
                         
@@ -672,12 +685,11 @@ def api_intensity_grid(mag: float, lat: float, lng: float, depth: float = 0,
                        lat2: float = None, lng2: float = None,
                        res_km: float = 10.0, half_deg: float = 3.0):
     """网格化烈度批量计算（GB18306-2015 四分区衰减 + GB/T 17742-2020 仪器烈度）。
-    不传 lat1/lng1/lat2/lng2 时以震中为中心生成 half_deg 度的方框。
+    不传 lat1/lng1/lat2/lng2 时按动态剪枝边界生成（M<7 圆形；M>=7 沿破裂走向膨胀矩形）。
     网格点数上限 40000，超出自动调粗分辨率，防止内存/响应超限。"""
     try:
         if None in (lat1, lng1, lat2, lng2):
-            lat1, lat2 = lat - half_deg, lat + half_deg
-            lng1, lng2 = lng - half_deg, lng + half_deg
+            lat1, lng1, lat2, lng2 = engine_prune_bounds(mag, lat, lng, depth)
         lat1, lat2 = min(lat1, lat2), max(lat1, lat2)
         lng1, lng2 = min(lng1, lng2), max(lng1, lng2)
         # 网格点数上限保护：自动放大步长
