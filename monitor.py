@@ -151,7 +151,7 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         call = "0"
     
     url = f"{base_push_url}/{title}/{body}"
-    panel_base = (loc_cfg.get("PANEL_URL") or "http://192.0.2.10:8090").rstrip("/")
+    panel_base = (loc_cfg.get("PANEL_URL") or "https://eew.example.com").rstrip("/")
     detail_qs = urlencode({
         'name': loc_cfg.get('name', ''),
         'loc': location, 'mag': mag, 'lat': lat, 'lng': lng,
@@ -667,7 +667,7 @@ def index():
                         <div class="form-group"><label>经度</label><input type="number" step="0.0001" name="lng" value="{c['MY_LNG']}" required></div>
                     </div>
                     <div class="form-group"><label>Bark PUSH URL</label><input type="text" name="push_url" value="{push_url_val}" required></div>
-                    <div class="form-group"><label>详情页地址</label><input type="text" name="panel_url" value="{c.get('PANEL_URL', '')}" placeholder="http://服务器IP:8090"><div style="font-size:12px;color:var(--text2);margin-top:4px;">点击推送通知跳转的详情页地址，留空使用默认 http://192.0.2.10:8090</div></div>
+                    <div class="form-group"><label>详情页地址</label><input type="text" name="panel_url" value="{c.get('PANEL_URL', '')}" placeholder="https://eew.example.com"><div style="font-size:12px;color:var(--text2);margin-top:4px;">点击推送通知跳转的详情页地址，留空使用默认 https://eew.example.com</div></div>
                     <div class="form-row">
                         <div class="form-group"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="{c['MIN_INTENSITY']}" required></div>
                         <div class="form-group"><label>烈度上限</label><input type="number" step="0.1" name="max_intensity" value="{c['MAX_INTENSITY']}" required></div>
@@ -970,7 +970,7 @@ def index():
                         </div>
                         <div class="form-group">
                             <label>详情页地址</label>
-                            <input type="text" name="panel_url" placeholder="http://服务器IP:8090">
+                            <input type="text" name="panel_url" placeholder="https://eew.example.com">
                         </div>
                         <div class="form-row">
                             <div class="form-group"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="1.0" required></div>
