@@ -4,3 +4,4 @@ websocket-client
 fastapi
 uvicorn
 python-multipart
+numpy

@@ -9,3 +9,7 @@ config.json
 
 # 运行期日志不入库
 *.log
+
+# Vs30 build artifacts (built once on server, not committed)
+data/*.bin
+data/*.sqlite

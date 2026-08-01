@@ -8,6 +8,9 @@ from datetime import datetime
 from urllib.parse import urlencode
 from websocket import create_connection
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from intensity_engine import estimate_intensity as engine_estimate_intensity
+
 # ==== 配置 ====
 WS_URL = "wss://ws-api.wolfx.jp/all_eew"
 P2P_URL = "wss://api.p2pquake.net/v2/ws"
@@ -78,15 +81,20 @@ def calculate_distance(lat1, lng1, lat2, lng2):
     return 2 * math.asin(math.sqrt(a)) * 6371
 
 def calculate_intensity(mag, distance, depth=0):
-    hypocentral_dist = math.sqrt(distance**2 + depth**2)
-    if mag < 4.8: a, b, c, d = 2.5, 3.8, 12.0, -1.2
-    elif mag < 5.2: a, b, c, d = 2.5, 3.8, 12.0, -1.2
-    elif mag < 5.8: a, b, c, d = 2.5, 3.6, 10.0, -1.3
-    elif mag < 6.2: a, b, c, d = 2.5, 3.6, 10.0, -1.3
-    elif mag < 6.8: a, b, c, d = 2.3, 3.7, 10.0, -1.0
-    elif mag < 7.2: a, b, c, d = 2.3, 3.7, 10.0, -1.0
-    else: a, b, c, d = 2.0, 3.8, 10.0, -0.8
-    return max(0, a * mag - b * math.log10(hypocentral_dist + c) + d)
+    """烈度计算已迁移到 intensity_engine（GB18306-2015 四分区衰减 + GB/T 17742-2020 仪器烈度）。
+    此包装仅兼容旧调用；预警链路请使用 calc_intensity_detail()（带坐标自动分区、查 Vs30）。"""
+    from intensity_engine import calculate_intensity as _engine_compat
+    return _engine_compat(mag, distance, depth)
+
+
+def calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth):
+    """调用新引擎评估单点烈度，返回 (local_intensity, detail_dict)。"""
+    res = engine_estimate_intensity(
+        mag, eq_lat, eq_lng, depth or 0,
+        float(loc["MY_LAT"]), float(loc["MY_LNG"]),
+        zone=loc.get("ZONE") or None,
+    )
+    return res["intensity"], res
 
 def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0, is_test=False, distance_km=0):
     title = f"🚨地震预警({'测试' if is_test else loc_cfg['name']})"
@@ -210,14 +218,19 @@ def process_eqlist(event_data):
             }
             event_results = []
             for loc in SharedState.get_config():
-                distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
-                local_intensity = calculate_intensity(mag, distance, depth)
+                local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth)
+                distance = ires["dist_km"]
                 countdown = int(distance / S_WAVE_SPEED)
                 event_results.append({
                     "strategy": loc["name"],
                     "distance_km": round(distance, 1),
                     "local_intensity": round(local_intensity, 1),
                     "countdown_s": countdown,
+                    "pga_cm_s2": ires["pga_cm_s2"],
+                    "pgv_cm_s": ires["pgv_cm_s"],
+                    "zone": ires["zone"],
+                    "vs30": ires["vs30"],
+                    "far_field": ires["far_field"],
                     "triggered": False,  # 列表数据仅记录，不触发预警
                 })
             log_earthquake_event(list_event, event_results)
@@ -273,15 +286,28 @@ def process_event(event_data, dedup_key=None):
     log_ws_event("INFO", "EEW [{}]: {} M{} depth={}km{}".format(api_source, eq_loc, mag, depth, " (最终报)" if is_final else ""))
 
     for loc in SharedState.get_config():
-        distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
-        local_intensity = calculate_intensity(mag, distance, depth)
+        local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth)
+        distance = ires["dist_km"]
         countdown = int(distance / S_WAVE_SPEED)
         min_i = float(loc["MIN_INTENSITY"])
         max_i = float(loc["MAX_INTENSITY"])
         max_distance = float(loc.get("MAX_DISTANCE_KM", MAX_DISTANCE_KM))
         triggered = (min_i <= local_intensity <= max_i or (distance < 50 and min_i <= local_intensity)) and countdown > 0 and distance <= max_distance
-        event_results.append({"strategy": loc["name"], "distance_km": round(distance,1), "local_intensity": round(local_intensity,1), "countdown_s": countdown, "triggered": triggered})
+        event_results.append({
+            "strategy": loc["name"],
+            "distance_km": round(distance, 1),
+            "local_intensity": round(local_intensity, 1),
+            "countdown_s": countdown,
+            "pga_cm_s2": ires["pga_cm_s2"],
+            "pgv_cm_s": ires["pgv_cm_s"],
+            "zone": ires["zone"],
+            "vs30": ires["vs30"],
+            "far_field": ires["far_field"],
+            "triggered": triggered,
+        })
         if triggered:
+            logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²), 倒计时%ds",
+                        loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"], countdown)
             trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth, distance_km=distance)
 
     SharedState.update_status({"last_event": "{} M{}".format(eq_loc, mag)})

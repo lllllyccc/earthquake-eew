@@ -1,0 +1,537 @@
+# -*- coding: utf-8 -*-
+"""
+地震烈度计算引擎（GB 18306-2015 四分区衰减 + GB/T 17742-2020 仪器烈度）
+
+管线：
+  1) 物理先验（Prior）: GB 18306-2015《中国地震动参数区划图》衰减关系（俞言祥等）
+       lgY = A + B*M + C*lg(R + D*exp(E*M))
+       Y 单位: PGA=cm/s^2, PGV=cm/s；分区: 东部强震区/中强地震区/新疆区/青藏区；
+       按震级分段（M<=6.5 / M>6.5），长轴/短轴两组系数。
+       官方适用范围 M=4.5~8.0（中强地震区 4.5~7.0）、R=0~200km、基岩场地。
+  2) 远场策略（外推+截断）: R>FAR_FIELD_KM 时继续用同一公式外推衰减；
+       当外推 PGA 低于 PGA_FLOOR_CM_S2 时截断为“无感”(0)。
+  3) 场地效应: Vs30 -> NEHRP 类 PGA 放大系数（弱震动线性段，对数连续插值）。
+  4) ML 残差（二期预留）: models/intensity_residual.onnx 存在时用 onnxruntime 修正
+       lg(PGA) 残差；文件不存在时残差=0，纯物理预测。
+  5) 国标映射: GB/T 17742-2020 附录A
+       I_A = 3.17*lg(PGA[m/s^2]) + 6.59
+       I_V = 3.00*lg(PGV[m/s])   + 9.77
+       |I_A - I_V| <= 1.0 -> 取平均；否则核查后取较大值。
+
+分区边界说明：GB 18306-2015 未公开机器可读的衰减关系分区边界，本模块内置
+近似多边形（以地震区/带为参考），可在策略配置中用 ZONE 字段手动覆盖
+（例如 {"ZONE": "青藏区"}），也欢迎按实测结果微调 ZONE_POLYGONS。
+"""
+
+import math
+import os
+import json
+
+try:
+    import numpy as np
+    _HAS_NUMPY = True
+except ImportError:
+    np = None
+    _HAS_NUMPY = False
+
+
+# ==================== 可调参数 ====================
+FAR_FIELD_KM = float(os.environ.get("EEW_FAR_FIELD_KM", "200"))      # 模型标定上限，之外为外推区
+PGA_FLOOR_CM_S2 = float(os.environ.get("EEW_PGA_FLOOR_CM_S2", "0.5"))  # 外推截断阈值
+MAX_R_KM = float(os.environ.get("EEW_MAX_R_KM", "1000"))             # 超过该距离直接无感
+DEFAULT_VS30 = float(os.environ.get("EEW_DEFAULT_VS30", "500"))      # 缺省 Vs30（基岩，与先验一致）
+
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+VS30_BIN = os.environ.get("EEW_VS30_FILE", os.path.join(_BASE_DIR, "data", "vs30_china.bin"))
+VS30_META = os.environ.get("EEW_VS30_META", os.path.join(_BASE_DIR, "data", "vs30_china.json"))
+ML_MODEL = os.environ.get("EEW_ML_MODEL", os.path.join(_BASE_DIR, "models", "intensity_residual.onnx"))
+
+
+# ==================== 分区定义 ====================
+ZONE_EAST = "东部强震区"
+ZONE_MODERATE = "中强地震区"
+ZONE_XINJIANG = "新疆区"
+ZONE_QINGZANG = "青藏区"
+
+# 近似边界多边形（lng, lat 顺序点，逆时针；最后一个点闭合）。参考 GB18306-2015
+# 衰减关系分区图（以地震区/带为基本单元）粗略勾勒，非官方发布数据。
+ZONE_POLYGONS = {
+    ZONE_XINJIANG: [
+        (73.5, 49.5), (87.5, 49.5), (91.0, 48.0), (96.0, 43.5),
+        (92.5, 40.0), (90.5, 39.5), (87.5, 37.0), (83.5, 36.0),
+        (79.5, 36.8), (76.5, 38.2), (74.0, 40.5), (73.5, 49.5),
+    ],
+    ZONE_QINGZANG: [
+        (78.0, 27.0), (78.0, 28.5), (80.0, 29.0), (84.0, 28.5),
+        (88.0, 28.0), (92.0, 27.8), (94.5, 27.2), (96.5, 26.5),
+        (97.5, 25.0), (98.2, 23.5), (99.0, 22.5), (100.0, 21.8),
+        (101.5, 21.2), (102.0, 22.0), (102.5, 23.2), (102.8, 24.2),
+        (102.2, 25.2), (101.8, 26.0), (101.3, 27.3), (100.6, 28.2),
+        (100.0, 29.0), (99.2, 30.2), (98.8, 31.5), (99.5, 32.5),
+        (101.0, 33.0), (102.0, 33.8), (103.0, 34.5), (103.5, 35.5),
+        (102.5, 36.5), (101.0, 37.5), (99.8, 38.8), (98.5, 40.0),
+        (96.0, 40.5), (94.0, 39.5), (92.0, 39.0), (90.5, 38.5),
+        (88.5, 38.3), (86.5, 38.0), (84.5, 37.2), (82.5, 36.2),
+        (80.5, 35.0), (78.5, 33.8), (78.0, 32.0), (78.0, 29.0),
+    ],
+    ZONE_EAST: [  # 华北 + 东南沿海两个独立多边形，分别判定
+        [(105.5, 41.8), (110.0, 42.5), (114.0, 41.5), (118.0, 41.0),
+         (121.0, 40.0), (122.5, 38.5), (122.0, 36.5), (120.5, 35.0),
+         (118.5, 34.0), (117.0, 33.5), (115.0, 33.0), (113.0, 32.5),
+         (110.5, 32.0), (108.0, 31.5), (106.0, 32.0), (105.0, 33.5),
+         (104.5, 35.0), (105.0, 36.5), (105.5, 38.0), (105.0, 39.5),
+         (105.5, 41.8)],
+        [(109.0, 18.0), (108.5, 18.6), (109.0, 19.5), (110.5, 20.2),
+         (112.5, 20.5), (114.5, 21.0), (116.0, 21.5), (117.5, 22.0),
+         (119.0, 22.5), (120.0, 23.5), (121.0, 25.0), (121.5, 26.5),
+         (121.0, 26.5), (120.0, 25.5), (118.5, 24.5), (117.0, 24.0),
+         (115.5, 23.5), (114.0, 23.5), (112.0, 23.2), (110.5, 22.5),
+         (109.5, 21.8), (108.8, 21.0), (109.0, 20.5), (109.0, 18.0)],
+    ],
+}
+
+
+# ==================== GB18306-2015 系数（表4 PGA / 表5 PGV，长轴/短轴） ====================
+# 结构: 分区 -> (PGA, PGV) -> {"long": (A, B, A_hi, B_hi, C, D, E), "short": ...}
+# 索引: 0=A, 1=B (M<=6.5); 2=A_hi, 3=B_hi (M>6.5); 4=C, 5=D, 6=E
+_LOW, _LOW_B = 0, 1
+_HI, _HI_B = 2, 3
+_C, _D, _E = 4, 5, 6
+
+_COEF = {
+    ZONE_EAST: {
+        "PGA": {
+            "long":  (1.979, 0.671, 3.533, 0.432, -2.315, 2.088, 0.399),
+            "short": (1.176, 0.660, 2.753, 0.418, -2.004, 0.944, 0.447),
+        },
+        "PGV": {
+            "long":  (-0.363, 0.791, 1.437, 0.513, -2.103, 2.088, 0.399),
+            "short": (-1.147, 0.788, 0.712, 0.502, -1.825, 0.944, 0.447),
+        },
+    },
+    ZONE_MODERATE: {
+        "PGA": {
+            "long":  (2.417, 0.498, 3.706, 0.298, -2.079, 2.802, 0.295),
+            "short": (1.715, 0.471, 2.690, 0.321, -1.723, 1.295, 0.331),
+        },
+        "PGV": {
+            "long":  (0.093, 0.621, 1.640, 0.382, -1.889, 2.802, 0.295),
+            "short": (-0.589, 0.601, 0.671, 0.407, -1.559, 1.295, 0.331),
+        },
+    },
+    ZONE_XINJIANG: {
+        "PGA": {
+            "long":  (1.791, 0.720, 3.403, 0.472, -2.389, 1.772, 0.424),
+            "short": (0.983, 0.713, 2.610, 0.463, -2.118, 0.825, 0.465),
+        },
+        "PGV": {
+            "long":  (-0.547, 0.840, 1.310, 0.554, -2.181, 1.772, 0.424),
+            "short": (-1.351, 0.843, 0.569, 0.549, -1.945, 0.825, 0.465),
+        },
+    },
+    ZONE_QINGZANG: {
+        "PGA": {
+            "long":  (2.387, 0.645, 3.807, 0.411, -2.416, 2.647, 0.366),
+            "short": (1.003, 0.609, 2.457, 0.388, -1.854, 0.612, 0.457),
+        },
+        "PGV": {
+            "long":  (-0.064, 0.766, 1.714, 0.491, -2.205, 2.647, 0.366),
+            "short": (-1.301, 0.741, 0.443, 0.474, -1.696, 0.612, 0.457),
+        },
+    },
+}
+
+
+# ==================== 基础函数 ====================
+def calculate_distance(lat1, lng1, lat2, lng2):
+    """球面大圆距离（km），Haversine"""
+    rad_lat1, rad_lng1, rad_lat2, rad_lng2 = map(math.radians, [lat1, lng1, lat2, lng2])
+    d_lat = rad_lat2 - rad_lat1
+    d_lng = rad_lng2 - rad_lng1
+    a = math.sin(d_lat / 2) ** 2 + math.cos(rad_lat1) * math.cos(rad_lat2) * math.sin(d_lng / 2) ** 2
+    return 2 * math.asin(math.sqrt(a)) * 6371
+
+
+def _point_in_poly(lat, lng, poly):
+    """射线法判断点是否在多边形内（poly: [(lng,lat),...]）"""
+    inside = False
+    n = len(poly)
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if ((yi > lat) != (yj > lat)) and (lng < (xj - xi) * (lat - yi) / (yj - yi) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def zone_for(lat, lng, override=None):
+    """返回地震动衰减分区；override 为 None 或合法分区名。"""
+    if override:
+        if override in _COEF:
+            return override
+        raise ValueError("未知分区: %r（可选: %s）" % (override, "/".join(_COEF)))
+    if _point_in_poly(lat, lng, ZONE_POLYGONS[ZONE_XINJIANG]):
+        return ZONE_XINJIANG
+    if _point_in_poly(lat, lng, ZONE_POLYGONS[ZONE_QINGZANG]):
+        return ZONE_QINGZANG
+    if any(_point_in_poly(lat, lng, p) for p in ZONE_POLYGONS[ZONE_EAST]):
+        return ZONE_EAST
+    return ZONE_MODERATE
+
+
+def attenuation_pga_pgv(zone, mag, epicentral_km, axis="long"):
+    """GB18306-2015 表4/表5：返回 (PGA cm/s^2, PGV cm/s)。
+    R 为震中距（km），M 为面波震级。"""
+    pga_c = _COEF[zone]["PGA"][axis]
+    pgv_c = _COEF[zone]["PGV"][axis]
+    if mag <= 6.5:
+        a_p, b_p = pga_c[_LOW], pga_c[_LOW_B]
+        a_v, b_v = pgv_c[_LOW], pgv_c[_LOW_B]
+    else:
+        a_p, b_p = pga_c[_HI], pga_c[_HI_B]
+        a_v, b_v = pgv_c[_HI], pgv_c[_HI_B]
+    cp, dp, ep = pga_c[_C], pga_c[_D], pga_c[_E]
+    cv, dv, ev = pgv_c[_C], pgv_c[_D], pgv_c[_E]
+    rp = epicentral_km + dp * math.exp(ep * mag)
+    rv = epicentral_km + dv * math.exp(ev * mag)
+    lg_pga = a_p + b_p * mag + cp * math.log10(rp)
+    lg_pgv = a_v + b_v * mag + cv * math.log10(rv)
+    return 10 ** lg_pga, 10 ** lg_pgv
+
+
+# ==================== Vs30 场地效应 ====================
+_vs30_cache = None  # (meta, array)
+
+
+def _load_vs30():
+    """加载预处理的 Vs30 网格（uint16, 0=无数据）。纯标准库读取，不依赖 numpy。"""
+    global _vs30_cache
+    if _vs30_cache is not None:
+        return _vs30_cache
+    if not (os.path.exists(VS30_BIN) and os.path.exists(VS30_META)):
+        return (None, None)  # 不缓存失败结果，文件出现后下次调用可自动加载
+    try:
+        with open(VS30_META, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        import array
+        with open(VS30_BIN, "rb") as f:
+            arr = array.array("H")  # uint16 little-endian
+            arr.frombytes(f.read())
+        n = meta.get("nrows", 0) * meta.get("ncols", 0)
+        if len(arr) != n:
+            raise ValueError("vs30 网格尺寸与元数据不符")
+        _vs30_cache = (meta, arr)
+    except Exception as e:
+        print("[intensity_engine] Vs30 加载失败，回退默认值 %s: %s" % (DEFAULT_VS30, e))
+        return (None, None)
+    return _vs30_cache
+
+
+def vs30_at(lat, lng):
+    """查询指定经纬度的 Vs30（m/s）；无数据/越界返回 None。"""
+    meta, arr = _load_vs30()
+    if meta is None or arr is None:
+        return None
+    col = int(round((lng - meta["min_lng"]) / meta["res"]))
+    row = int(round((lat - meta["min_lat"]) / meta["res"]))
+    if not (0 <= row < meta["nrows"] and 0 <= col < meta["ncols"]):
+        return None
+    v = arr[row * meta["ncols"] + col]
+    return float(v) if v > 0 else None
+
+
+def site_factor(vs30):
+    """Vs30 -> PGA 场地放大系数（NEHRP/Borcherdt 类，弱震动线性段，log 线性插值）。
+    参考点: 1500->0.80, 760->1.00, 360->1.20, 180->1.60, 100->2.50"""
+    pts = [(1500, 0.80), (760, 1.00), (360, 1.20), (180, 1.60), (100, 2.50)]
+    vs30 = max(80.0, min(2000.0, float(vs30)))
+    for i in range(len(pts) - 1):
+        v_hi, f_hi = pts[i]
+        v_lo, f_lo = pts[i + 1]
+        if v_lo <= vs30 <= v_hi:
+            t = (math.log(v_hi) - math.log(vs30)) / (math.log(v_hi) - math.log(v_lo))
+            return f_hi + t * (f_lo - f_hi)
+    return 0.8 if vs30 >= 1500 else 2.5
+
+
+def _site_factor_vec(vs30s):
+    """向量化场地放大系数（与 site_factor 相同的 log 线性插值）"""
+    vs = np.clip(np.asarray(vs30s, dtype=np.float64), 80.0, 2000.0)
+    return np.interp(np.log(vs), np.log([100.0, 180.0, 360.0, 760.0, 1500.0]),
+                     [2.5, 1.6, 1.2, 1.0, 0.8])
+
+
+# ==================== GB/T 17742-2020 仪器烈度 ====================
+def gb17742_intensity(pga_cms2, pgv_cms):
+    """PGA[cm/s^2]、PGV[cm/s] -> 仪器烈度 (0~12)"""
+    pga = max(pga_cms2 / 100.0, 1e-9)  # m/s^2
+    pgv = max(pgv_cms / 100.0, 1e-9)   # m/s
+    ia = 3.17 * math.log10(pga) + 6.59
+    iv = 3.00 * math.log10(pgv) + 9.77
+    if abs(ia - iv) <= 1.0:
+        intensity = (ia + iv) / 2.0
+    else:
+        intensity = max(ia, iv)
+    return max(0.0, min(12.0, intensity)), ia, iv
+
+
+# ==================== ML 残差钩子（二期） ====================
+_ml_session = None
+
+
+def _ml_residual(mag, rhyp_km, vs30, depth_km):
+    """对 lg(PGA) 的残差修正；无模型时返回 0（纯物理预测）。
+    模型约定: onnx 输入 [M, Rhyp, Vs30, Depth]，输出标量残差。"""
+    global _ml_session
+    if not os.path.exists(ML_MODEL):
+        return 0.0
+    try:
+        import numpy as np
+        import onnxruntime as ort
+    except Exception:
+        return 0.0
+    if _ml_session is None:
+        _ml_session = ort.InferenceSession(ML_MODEL, providers=["CPUExecutionProvider"])
+    x = np.array([[mag, rhyp_km, vs30 if vs30 else DEFAULT_VS30, depth_km]], dtype=np.float32)
+    out = _ml_session.run(None, {_ml_session.get_inputs()[0].name: x})[0]
+    return float(np.asarray(out).ravel()[0])
+
+
+# ==================== 主入口 ====================
+def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
+                       zone=None, vs30=None, axis="long", mag_ms=None):
+    """单点烈度评估。
+
+    参数:
+        mag        : 震级（面波震级；EEW 通常为近震/矩震级，近似使用）
+        eq_lat/lng : 震中坐标
+        depth      : 震源深度 km（用于残差特征与深度标记；R 用震中距）
+        target_*   : 评估点坐标
+        zone       : 手动指定分区（None=按多边形判定；或 "东部强震区" 等）
+        vs30       : 手动指定 Vs30（None=查网格，网格缺失用默认值）
+        axis       : "long"/"short"，默认长轴（俞言祥建议：震中距近似用长轴）
+        mag_ms     : 可选面波震级（缺省用 mag）
+
+    返回 dict:
+        intensity, zone, vs30_used, amp_factor, pga_cm_s2, pgv_cm_s,
+        ia, iv, rhyp_km, dist_km, far_field, truncated, ml_residual
+    """
+    dist = calculate_distance(eq_lat, eq_lng, target_lat, target_lng)
+    rhyp = math.sqrt(dist ** 2 + depth ** 2)
+    m = float(mag_ms if mag_ms is not None else mag)
+
+    zone_used = zone_for(target_lat, target_lng, override=zone)
+    vs30_used = float(vs30) if vs30 else (vs30_at(target_lat, target_lng) or DEFAULT_VS30)
+    amp = site_factor(vs30_used)
+
+    ml_res = _ml_residual(m, rhyp, vs30_used, float(depth))
+
+    if dist > MAX_R_KM:
+        return _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
+                       0.0, 0.0, 0.0, 0.0, 0.0, far_field=dist > FAR_FIELD_KM, truncated=True)
+
+    pga_rock, pgv_rock = attenuation_pga_pgv(zone_used, m, dist, axis=axis)
+    # 先验为基岩；场地放大作用于 PGA（速度按比例放大，简单处理）
+    pga = pga_rock * amp
+    pgv = pgv_rock * amp
+
+    # ML 残差修正 lg(PGA)（二期，默认 0）
+    if ml_res != 0.0:
+        pga = max(1e-6, pga * (10 ** ml_res))
+
+    far_field = dist > FAR_FIELD_KM
+    truncated = far_field and pga < PGA_FLOOR_CM_S2
+    if truncated:
+        pga = pgv = 0.0
+
+    intensity, ia, iv = gb17742_intensity(pga, pgv)
+    return _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
+                   intensity, ia, iv, pga, pgv, far_field=far_field, truncated=truncated)
+
+
+def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
+            intensity, ia, iv, pga, pgv, far_field=False, truncated=False):
+    return {
+        "intensity": round(intensity, 2),
+        "ia": round(ia, 2),
+        "iv": round(iv, 2),
+        "pga_cm_s2": round(pga, 4),
+        "pgv_cm_s": round(pgv, 4),
+        "zone": zone_used,
+        "vs30": round(vs30_used, 1),
+        "amp_factor": round(amp, 3),
+        "dist_km": round(dist, 1),
+        "rhyp_km": round(rhyp, 1),
+        "far_field": far_field,
+        "truncated": truncated,
+        "ml_residual": round(ml_res, 4),
+    }
+
+
+def calculate_intensity(mag, distance, depth=0):
+    """向后兼容包装：只给 (震级, 距离, 深度)，按中强地震区长轴 + 默认 Vs30 计算。
+    新代码请优先使用 estimate_intensity()（带坐标才能正确分区/查 Vs30）。"""
+    zone = ZONE_MODERATE
+    pga_rock, pgv_rock = attenuation_pga_pgv(zone, float(mag), float(distance))
+    amp = site_factor(DEFAULT_VS30)
+    pga = pga_rock * amp
+    pgv = pgv_rock * amp
+    if distance > FAR_FIELD_KM and pga < PGA_FLOOR_CM_S2:
+        pga = pgv = 0.0
+    intensity, _, _ = gb17742_intensity(pga, pgv)
+    return max(0.0, intensity)
+
+
+# ==================== 网格化批量计算 ====================
+def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
+                   res_km=5.0, zone=None, vs30_grid=None):
+    """网格化批量烈度（NumPy 向量化；numpy 缺失时回退纯 Python 循环）。
+    返回 (numpy 2D 数组 [rows][cols], dict 元信息)。
+    中心点纬度跨度固定为 res_km 对应的度数，经度按纬度缩放，保证网格近似等距。
+    """
+    if not _HAS_NUMPY:
+        return _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
+                                  res_km, zone)
+
+    lat_step = res_km / 111.0
+    lng_step = res_km / (111.0 * math.cos(math.radians((lat1 + lat2) / 2.0))) if abs(lat1 + lat2) < 180 else res_km / 111.0
+    lat1, lat2 = min(lat1, lat2), max(lat1, lat2)
+    lng1, lng2 = min(lng1, lng2), max(lng1, lng2)
+    lats = np.arange(lat1, lat2 + 1e-9, lat_step)
+    lngs = np.arange(lng1, lng2 + 1e-9, lng_step)
+    LATS, LNGS = np.meshgrid(lats, lngs, indexing="ij")
+    flat_lats = LATS.ravel()
+    flat_lngs = LNGS.ravel()
+
+    # 向量化 haversine
+    phi1 = np.radians(eq_lat); phi2 = np.radians(flat_lats)
+    dphi = phi2 - phi1
+    dlng = np.radians(flat_lngs - eq_lng)
+    a = np.sin(dphi / 2) ** 2 + np.cos(phi1) * np.cos(phi2) * np.sin(dlng / 2) ** 2
+    dist = 2 * np.arcsin(np.sqrt(a)) * 6371
+
+    # 分区（向量化射线法，默认中强地震区）
+    zone_idx = np.full(dist.shape, ZONE_MODERATE, dtype="U8")
+    for name, polys in _zone_polys_list():
+        mask = np.zeros(dist.shape, dtype=bool)
+        for poly in polys:
+            mask |= _pip_vectorized(flat_lats, flat_lngs, poly)
+        zone_idx[mask] = name
+
+    # Vs30（可传自定义网格，否则查全局网格；无 numpy 数据时用默认值）
+    if vs30_grid is not None:
+        vs = np.full(dist.shape, DEFAULT_VS30, dtype=np.float32)
+        vs[vs30_grid["mask"]] = vs30_grid["values"]
+    else:
+        vs = _vs30_batch_vectorized(flat_lats, flat_lngs)
+
+    intensity = _vectorized_pipeline(float(mag), dist, vs, zone_idx)
+    intensity = intensity.reshape(LATS.shape)
+    return intensity, {
+        "lats": lats.tolist(), "lngs": lngs.tolist(),
+        "rows": int(LATS.shape[0]), "cols": int(LATS.shape[1]),
+        "res_km": res_km,
+    }
+
+
+def _zone_polys_list():
+    """返回 [(分区名, [多边形, ...]), ...]，统一为多边形列表便于向量化判定"""
+    return [(ZONE_XINJIANG, [ZONE_POLYGONS[ZONE_XINJIANG]]),
+            (ZONE_QINGZANG, [ZONE_POLYGONS[ZONE_QINGZANG]]),
+            (ZONE_EAST, ZONE_POLYGONS[ZONE_EAST])]
+
+
+def _pip_vectorized(lats, lngs, poly):
+    """numpy 向量化射线法"""
+    inside = np.zeros(lats.shape, dtype=bool)
+    n = len(poly)
+    j = n - 1
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for i in range(n):
+            xi, yi = poly[i]
+            xj, yj = poly[j]
+            cond1 = (yi > lats) != (yj > lats)
+            x_interp = (xj - xi) * (lats - yi) / (yj - yi) + xi
+            inside ^= cond1 & (lngs < x_interp)
+            j = i
+    return inside
+
+
+def _vs30_batch_vectorized(lats, lngs):
+    meta, arr = _load_vs30()
+    out = np.full(lats.shape, DEFAULT_VS30, dtype=np.float32)
+    if meta is None or arr is None:
+        return out
+    cols = np.rint((lngs - meta["min_lng"]) / meta["res"]).astype(np.int64)
+    rows = np.rint((lats - meta["min_lat"]) / meta["res"]).astype(np.int64)
+    ok = (rows >= 0) & (rows < meta["nrows"]) & (cols >= 0) & (cols < meta["ncols"])
+    vals = np.frombuffer(arr, dtype="<u2")[rows[ok] * meta["ncols"] + cols[ok]]
+    out[ok] = np.where(vals > 0, vals, DEFAULT_VS30)
+    return out
+
+
+def _vectorized_pipeline(mag, dist_km, vs30s, zone_idx):
+    amp = _site_factor_vec(vs30s)
+    pga = np.zeros(dist_km.shape, dtype=np.float64)
+    pgv = np.zeros(dist_km.shape, dtype=np.float64)
+    for zn in np.unique(zone_idx):
+        m = zone_idx == zn
+        if not m.any():
+            continue
+        c_p = _COEF[zn]["PGA"]["long"]
+        c_v = _COEF[zn]["PGV"]["long"]
+        if mag <= 6.5:
+            a_p, b_p = c_p[_LOW], c_p[_LOW_B]
+            a_v, b_v = c_v[_LOW], c_v[_LOW_B]
+        else:
+            a_p, b_p = c_p[_HI], c_p[_HI_B]
+            a_v, b_v = c_v[_HI], c_v[_HI_B]
+        r_p = dist_km[m] + c_p[_D] * math.exp(c_p[_E] * mag)
+        r_v = dist_km[m] + c_v[_D] * math.exp(c_v[_E] * mag)
+        pga[m] = 10 ** (a_p + b_p * mag + c_p[_C] * np.log10(r_p))
+        pgv[m] = 10 ** (a_v + b_v * mag + c_v[_C] * np.log10(r_v))
+    pga *= amp
+    pgv *= amp
+    far = dist_km > FAR_FIELD_KM
+    trunc = far & (pga < PGA_FLOOR_CM_S2)
+    pga[trunc] = 0.0
+    pgv[trunc] = 0.0
+    pga_si = np.maximum(pga / 100.0, 1e-9)
+    pgv_si = np.maximum(pgv / 100.0, 1e-9)
+    ia = 3.17 * np.log10(pga_si) + 6.59
+    iv = 3.00 * np.log10(pgv_si) + 9.77
+    diff_ok = np.abs(ia - iv) <= 1.0
+    intensity = np.where(diff_ok, (ia + iv) / 2.0, np.maximum(ia, iv))
+    return np.clip(intensity, 0.0, 12.0)
+
+
+def _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2, res_km, zone):
+    """numpy 缺失时的纯 Python 网格回退（功能一致，性能较慢）"""
+    lat_step = res_km / 111.0
+    lng_step = res_km / (111.0 * math.cos(math.radians((lat1 + lat2) / 2.0)))
+    lat1, lat2 = min(lat1, lat2), max(lat1, lat2)
+    lng1, lng2 = min(lng1, lng2), max(lng1, lng2)
+    rows, cols = [], []
+    lat = lat1
+    while lat <= lat2 + 1e-9:
+        row = []
+        lng = lng1
+        while lng <= lng2 + 1e-9:
+            r = estimate_intensity(mag, eq_lat, eq_lng, depth, lat, lng, zone=zone)
+            row.append(r["intensity"])
+            lng += lng_step
+        rows.append(row)
+        cols.append(len(row))
+        lat += lat_step
+    return rows, {"rows": len(rows), "cols": cols[0] if cols else 0, "res_km": res_km}
+
+
+if __name__ == "__main__":
+    import sys
+    # 快速自检：墨江 M4.9@374.6km 与 漾濞 M6.4@8.6km
+    mojiang = estimate_intensity(4.9, 23.193, 101.443, 0, 26.57, 101.71)
+    print("墨江M4.9->攀枝花:", json.dumps(mojiang, ensure_ascii=False))
+    yangbi = estimate_intensity(6.4, 25.67, 99.87, 10, 25.67 + 8.6 / 111.0, 99.87)
+    print("漾濞M6.4@8.6km:", json.dumps(yangbi, ensure_ascii=False))

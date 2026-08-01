@@ -10,10 +10,17 @@ from html import escape
 from datetime import datetime
 import socket
 import traceback
+import sys
 from urllib.parse import urlencode
 from websocket import create_connection
 from fastapi import FastAPI, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from intensity_engine import (
+    estimate_intensity as engine_estimate_intensity,
+    grid_intensity as engine_grid_intensity,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -101,22 +108,21 @@ def calculate_distance(lat1, lng1, lat2, lng2):
     return 2 * math.asin(math.sqrt(a)) * 6371
 
 def calculate_intensity(mag, distance, depth=0):
-    hypocentral_dist = math.sqrt(distance**2 + depth**2)
-    if mag < 4.8:
-        a, b, c, d = 2.5, 3.8, 12.0, -1.2
-    elif mag < 5.2:
-        a, b, c, d = 2.5, 3.8, 12.0, -1.2
-    elif mag < 5.8:
-        a, b, c, d = 2.5, 3.6, 10.0, -1.3
-    elif mag < 6.2:
-        a, b, c, d = 2.5, 3.6, 10.0, -1.3
-    elif mag < 6.8:
-        a, b, c, d = 2.3, 3.7, 10.0, -1.0
-    elif mag < 7.2:
-        a, b, c, d = 2.3, 3.7, 10.0, -1.0
-    else:
-        a, b, c, d = 2.0, 3.8, 10.0, -0.8
-    return max(0, a * mag - b * math.log10(hypocentral_dist + c) + d)
+    """烈度计算已迁移到 intensity_engine（GB18306-2015 四分区衰减 + GB/T 17742-2020 仪器烈度）。
+    此包装仅兼容旧调用；预警链路请使用 calc_intensity_detail()（带坐标自动分区、查 Vs30）。"""
+    from intensity_engine import calculate_intensity as _engine_compat
+    return _engine_compat(mag, distance, depth)
+
+
+def calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth):
+    """调用新引擎评估单点烈度，返回 (local_intensity, detail_dict)。
+    detail 含 pga/pgv/zone/vs30 等字段，供日志与事件记录使用。"""
+    res = engine_estimate_intensity(
+        mag, eq_lat, eq_lng, depth or 0,
+        float(loc["MY_LAT"]), float(loc["MY_LNG"]),
+        zone=loc.get("ZONE") or None,
+    )
+    return res["intensity"], res
 
 def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0, is_test=False, distance_km=0):
     title = f"🚨地震预警({'测试' if is_test else loc_cfg['name']})"
@@ -219,8 +225,8 @@ def process_eew_data(raw_message):
         
         event_results = []
         for loc in locations_list:
-            distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
-            local_intensity = calculate_intensity(mag, distance, depth)
+            local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth)
+            distance = ires["dist_km"]
             countdown = int(distance / S_WAVE_SPEED)
             
             min_i = float(loc["MIN_INTENSITY"])
@@ -235,11 +241,17 @@ def process_eew_data(raw_message):
                 "distance_km": round(distance, 1),
                 "local_intensity": round(local_intensity, 1),
                 "countdown_s": countdown,
+                "pga_cm_s2": ires["pga_cm_s2"],
+                "pgv_cm_s": ires["pgv_cm_s"],
+                "zone": ires["zone"],
+                "vs30": ires["vs30"],
+                "far_field": ires["far_field"],
                 "triggered": triggered
             })
             
             if triggered:
-                logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f, 倒计时%ds", loc["name"], distance, local_intensity, countdown)
+                logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²), 倒计时%ds",
+                            loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"], countdown)
                 trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth, distance_km=distance)
         
         log_earthquake_event(event_data, event_results)
@@ -279,8 +291,8 @@ def process_eew_data(raw_message):
                 locations_list = load_config()
                 event_results = []
                 for loc in locations_list:
-                    distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
-                    local_intensity = calculate_intensity(mag, distance, depth)
+                    local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth)
+                    distance = ires["dist_km"]
                     countdown = int(distance / S_WAVE_SPEED)
                     
                     event_results.append({
@@ -288,6 +300,11 @@ def process_eew_data(raw_message):
                         "distance_km": round(distance, 1),
                         "local_intensity": round(local_intensity, 1),
                         "countdown_s": countdown,
+                        "pga_cm_s2": ires["pga_cm_s2"],
+                        "pgv_cm_s": ires["pgv_cm_s"],
+                        "zone": ires["zone"],
+                        "vs30": ires["vs30"],
+                        "far_field": ires["far_field"],
                         "triggered": False
                     })
                 
@@ -422,8 +439,8 @@ def backup_polling_thread():
                 locations_list = load_config()
                 event_results = []
                 for loc in locations_list:
-                    distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
-                    local_intensity = calculate_intensity(mag, distance)
+                    local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, eq_depth)
+                    distance = ires["dist_km"]
                     countdown = int(distance / S_WAVE_SPEED)
                     
                     min_i = float(loc["MIN_INTENSITY"])
@@ -438,11 +455,17 @@ def backup_polling_thread():
                         "distance_km": round(distance, 1),
                         "local_intensity": round(local_intensity, 1),
                         "countdown_s": countdown,
+                        "pga_cm_s2": ires["pga_cm_s2"],
+                        "pgv_cm_s": ires["pgv_cm_s"],
+                        "zone": ires["zone"],
+                        "vs30": ires["vs30"],
+                        "far_field": ires["far_field"],
                         "triggered": triggered
                     })
                     
                     if triggered:
-                        logger.info("[备用源] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f", loc["name"], distance, local_intensity)
+                        logger.info("[备用源] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²)",
+                                    loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"])
                         trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, distance_km=distance)
                 
                 backup_event = {
@@ -513,8 +536,8 @@ def p2pquake_websocket_thread():
                     locations_list = load_config()
                     event_results = []
                     for loc in locations_list:
-                        distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)
-                        local_intensity = calculate_intensity(mag, distance)
+                        local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, eq_depth)
+                        distance = ires["dist_km"]
                         countdown = int(distance / S_WAVE_SPEED)
                         
                         min_i = float(loc["MIN_INTENSITY"])
@@ -529,11 +552,17 @@ def p2pquake_websocket_thread():
                             "distance_km": round(distance, 1),
                             "local_intensity": round(local_intensity, 1),
                             "countdown_s": countdown,
+                            "pga_cm_s2": ires["pga_cm_s2"],
+                            "pgv_cm_s": ires["pgv_cm_s"],
+                            "zone": ires["zone"],
+                            "vs30": ires["vs30"],
+                            "far_field": ires["far_field"],
                             "triggered": triggered
                         })
                         
                         if triggered:
-                            logger.info("[P2P] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f", loc["name"], distance, local_intensity)
+                            logger.info("[P2P] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²)",
+                                        loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"])
                             trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, distance_km=distance)
                     
                     p2p_event = {
@@ -635,6 +664,36 @@ def api_status():
         "cpu": psutil.cpu_percent(),
         "memory": psutil.virtual_memory().percent
     }
+
+
+@app.get("/api/intensity_grid")
+def api_intensity_grid(mag: float, lat: float, lng: float, depth: float = 0,
+                       lat1: float = None, lng1: float = None,
+                       lat2: float = None, lng2: float = None,
+                       res_km: float = 10.0, half_deg: float = 3.0):
+    """网格化烈度批量计算（GB18306-2015 四分区衰减 + GB/T 17742-2020 仪器烈度）。
+    不传 lat1/lng1/lat2/lng2 时以震中为中心生成 half_deg 度的方框。
+    网格点数上限 40000，超出自动调粗分辨率，防止内存/响应超限。"""
+    try:
+        if None in (lat1, lng1, lat2, lng2):
+            lat1, lat2 = lat - half_deg, lat + half_deg
+            lng1, lng2 = lng - half_deg, lng + half_deg
+        lat1, lat2 = min(lat1, lat2), max(lat1, lat2)
+        lng1, lng2 = min(lng1, lng2), max(lng1, lng2)
+        # 网格点数上限保护：自动放大步长
+        est = max(1, int((lat2 - lat1) * 111.0 / res_km)) * max(1, int((lng2 - lng1) * 111.0 / res_km))
+        if est > 40000:
+            res_km = res_km * (est / 40000.0) ** 0.5
+        grid, meta = engine_grid_intensity(mag, lat, lng, depth, lat1, lng1, lat2, lng2, res_km=res_km)
+        meta["magnitude"] = mag
+        meta["depth"] = depth
+        meta["epicenter"] = {"lat": lat, "lng": lng}
+        meta["intensity"] = grid.tolist() if hasattr(grid, "tolist") else grid
+        return meta
+    except Exception as e:
+        logger.error("网格烈度计算失败: %s", e)
+        return {"error": str(e)}
+
 
 def get_server_status():
     try:
