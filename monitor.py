@@ -180,11 +180,13 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
     mech = 0
     fault = ""
     cands_json = ""
+    p6 = 0.0
     if engine_detail:
         try:
             kappa = float(engine_detail.get("envelope_factor") or 0)
             mech = 1 if engine_detail.get("mechanism_used") else 0
             fault = str(engine_detail.get("fault_name") or "")
+            p6 = float(engine_detail.get("p_ge_6") or 0)
             cands_json = json.dumps([
                 {"n": c.get("name"), "s": c.get("strike"), "d": c.get("distance_km"), "p": c.get("prob")}
                 for c in (engine_detail.get("fault_candidates") or [])[:3]
@@ -196,7 +198,7 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         'loc': location, 'mag': mag, 'lat': lat, 'lng': lng,
         'depth': depth, 'intensity': intensity, 'cd': countdown,
         'dist': distance_km, 'ts': int(time.time()), 'test': 1 if is_test else 0,
-        'kappa': kappa, 'mech': mech, 'fault': fault, 'cands': cands_json,
+        'kappa': kappa, 'mech': mech, 'fault': fault, 'cands': cands_json, 'p6': p6,
     })
     detail_url = f"{panel_base}/event?{detail_qs}"
     params = {
@@ -775,12 +777,16 @@ def index():
     cfgs = load_config()
     server_status = get_server_status()
     eng = engine_params()
+    try:
+        health = engine_module.engine_health()
+    except Exception:
+        health = {}
     engine_html = f"""
     <div class="strategy-card" style="margin-bottom:16px;">
         <div class="strategy-header">
             <div>
                 <div class="strategy-name">引擎参数</div>
-                <div class="strategy-meta">远场外推 {eng['FAR_FIELD_KM']:.0f}km · 无感PGA截断 {eng['PGA_FLOOR_CM_S2']:.2f} cm/s² · 剪枝烈度 {eng['PRUNE_INTENSITY']:.1f} · 分区缓冲 {eng['ZONE_BUFFER_KM']:.0f}km · 震级抖动(上修/下调) {eng['MAG_JUMP_TOLERANCE']:.1f}/{eng['MAG_DOWNGRADE_TOLERANCE']:.1f} · 断层搜索 {eng['FAULT_RADIUS_KM']:.0f}km · κ {eng['KAPPA_MIN']:.1f}~{eng['KAPPA_MAX']:.1f} · 机制解 {eng['MECH_MATCH_DIST_KM']:.0f}km/{eng['MECH_MATCH_TIME_S']:.0f}s/{eng['MECH_MATCH_MAG']:.1f}级</div>
+                <div class="strategy-meta">远场外推 {eng['FAR_FIELD_KM']:.0f}km · 无感截断 PGA/PGV {eng['PGA_FLOOR_CM_S2']:.2f}/{eng['PGV_FLOOR_CM_S']:.2f} cm/s²·cm/s · 剪枝烈度 {eng['PRUNE_INTENSITY']:.1f} · 分区缓冲 {eng['ZONE_BUFFER_KM']:.0f}km · 震级抖动(上修/下调) {eng['MAG_JUMP_TOLERANCE']:.1f}/{eng['MAG_DOWNGRADE_TOLERANCE']:.1f} · 断层搜索 {eng['FAULT_RADIUS_KM']:.0f}km · κ {eng['KAPPA_MIN']:.1f}~{eng['KAPPA_MAX']:.1f} · 机制解 {eng['MECH_MATCH_DIST_KM']:.0f}km/{eng['MECH_MATCH_TIME_S']:.0f}s/{eng['MECH_MATCH_MAG']:.1f}级 · σ合成上限 {eng['SIGMA_MAX']:.1f} · 健康: 断层库{health.get('faults', '?')}条 Vs30钻孔{'✓' if health.get('vs30_borehole') else '✗'}/全球{'✓' if health.get('vs30_global') else '✗'} ML{'有' if health.get('ml_model') else '无'}</div>
             </div>
         </div>
         <div class="strategy-body open">
@@ -789,7 +795,8 @@ def index():
                 FAR_FIELD_KM / PGA_FLOOR_CM_S2 / PRUNE_INTENSITY / NO_FEEL_INTENSITY /
                 INTENSITY_FLOOR / ZONE_BUFFER_KM / MAG_JUMP_TOLERANCE / MAG_DOWNGRADE_TOLERANCE /
                 FAULT_RADIUS_KM / FAULT_CANDIDATE_MAX / FAULT_PROB_SIGMA_KM / KAPPA_MIN / KAPPA_MAX /
-                AZIMUTH_SIGMA_DEG / MECH_MATCH_DIST_KM / MECH_MATCH_TIME_S / MECH_MATCH_MAG / SUBDUCTION_PRIOR_MAG
+                AZIMUTH_SIGMA_DEG / MECH_MATCH_DIST_KM / MECH_MATCH_TIME_S / MECH_MATCH_MAG / SUBDUCTION_PRIOR_MAG /
+                PGV_FLOOR_CM_S / MAG_SIGMA / R_SIGMA_KM / SIGMA_EXTRA_DEEP / SIGMA_EXTRA_FAR
             </div>
         </div>
     </div>
@@ -1344,6 +1351,7 @@ EVENT_PAGE_HTML = """<!DOCTYPE html>
   add('预警时间', d.push);
   add('预计到达', d.arrive);
   if (d.kappa > 0) add('包络系数 κ', d.kappa.toFixed(2));
+  if (d.p6 > 0) add('P(烈度≥6)', (d.p6 * 100).toFixed(0) + '%');
   if (d.mech) add('机制解', 'USGS 机制解已更新');
   if (d.cands && d.cands.length) {
     addSmall('断层候选', d.cands.map(function (c) {
@@ -1380,7 +1388,7 @@ EVENT_PAGE_HTML = """<!DOCTYPE html>
 def event_detail(name: str = "", loc: str = "", mag: float = 0, lat: float = 0, lng: float = 0,
                  depth: float = 0, intensity: float = 0, cd: int = 0, dist: float = 0,
                  ts: int = 0, test: int = 0, kappa: float = 0, mech: int = 0,
-                 fault: str = "", cands: str = ""):
+                 fault: str = "", cands: str = "", p6: float = 0):
     try:
         cands_list = json.loads(cands) if cands else []
     except Exception:
@@ -1390,7 +1398,7 @@ def event_detail(name: str = "", loc: str = "", mag: float = 0, lat: float = 0, 
         "depth": depth, "intensity": intensity, "cd": cd, "dist": dist, "ts": ts,
         "test": test,
         "kappa": float(kappa or 0), "mech": int(mech or 0), "fault": fault or "",
-        "cands": cands_list,
+        "cands": cands_list, "p6": float(p6 or 0),
         "push": datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else "—",
         "arrive": datetime.fromtimestamp(ts + cd).strftime("%H:%M:%S") if ts and cd else "—",
     }

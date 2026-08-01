@@ -47,8 +47,23 @@ except ImportError:
 # ==================== 可调参数 ====================
 FAR_FIELD_KM = float(os.environ.get("EEW_FAR_FIELD_KM", "200"))      # 模型标定上限，之外为外推区
 PGA_FLOOR_CM_S2 = float(os.environ.get("EEW_PGA_FLOOR_CM_S2", "0.5"))  # 外推截断阈值
+PGV_FLOOR_CM_S = float(os.environ.get("EEW_PGV_FLOOR_CM_S", "0.2"))   # 外推截断 PGV 阈值（与 PGA 双判据）
 MAX_R_KM = float(os.environ.get("EEW_MAX_R_KM", "1000"))             # 超过该距离直接无感
 DEFAULT_VS30 = float(os.environ.get("EEW_DEFAULT_VS30", "500"))      # 缺省 Vs30（基岩，与先验一致）
+
+# ---- 多源不确定度 σ 合成 ----
+MAG_SIGMA = float(os.environ.get("EEW_MAG_SIGMA", "0.2"))             # 震级误差 σ（速报口径）
+R_SIGMA_KM = float(os.environ.get("EEW_R_SIGMA_KM", "15"))            # 震源距/深度误差 σ（km）
+SIGMA_SITE_MAP = {
+    "local_borehole": 0.10, "global_model": 0.15, "geomorphology_proxy": 0.20,
+    "default_fallback": 0.30, "user_override": 0.10,
+}
+SIGMA_SOURCE_MAP = {
+    "point": 0.15, "line": 0.20, "line_azimuth": 0.25, "line_radial": 0.35,
+}
+SIGMA_EXTRA_DEEP = float(os.environ.get("EEW_SIGMA_EXTRA_DEEP", "0.10"))   # 深源附加不确定度
+SIGMA_EXTRA_FAR = float(os.environ.get("EEW_SIGMA_EXTRA_FAR", "0.15"))     # 远场外推附加不确定度
+SIGMA_MAX = float(os.environ.get("EEW_SIGMA_MAX", "1.5"))                  # σ 合成上限
 
 # ---- 震源几何 / 近场饱和 / 剪枝 ----
 WEIGHT_M_MIN = float(os.environ.get("EEW_WEIGHT_M_MIN", "6.0"))   # 点源→线源权重起始震级
@@ -101,6 +116,11 @@ ENGINE_CONFIG_PATH = os.environ.get("EEW_ENGINE_CONFIG", os.path.join(_BASE_DIR,
 _ENGINE_CFG = {
     "FAR_FIELD_KM": ("FAR_FIELD_KM", "EEW_FAR_FIELD_KM"),
     "PGA_FLOOR_CM_S2": ("PGA_FLOOR_CM_S2", "EEW_PGA_FLOOR_CM_S2"),
+    "PGV_FLOOR_CM_S": ("PGV_FLOOR_CM_S", "EEW_PGV_FLOOR_CM_S"),
+    "MAG_SIGMA": ("MAG_SIGMA", "EEW_MAG_SIGMA"),
+    "R_SIGMA_KM": ("R_SIGMA_KM", "EEW_R_SIGMA_KM"),
+    "SIGMA_EXTRA_DEEP": ("SIGMA_EXTRA_DEEP", "EEW_SIGMA_EXTRA_DEEP"),
+    "SIGMA_EXTRA_FAR": ("SIGMA_EXTRA_FAR", "EEW_SIGMA_EXTRA_FAR"),
     "PRUNE_INTENSITY": ("PRUNE_INTENSITY", "EEW_PRUNE_INTENSITY"),
     "NO_FEEL_INTENSITY": ("NO_FEEL_INTENSITY", "EEW_NO_FEEL_INTENSITY"),
     "INTENSITY_FLOOR": ("INTENSITY_FLOOR", "EEW_INTENSITY_FLOOR"),
@@ -948,6 +968,79 @@ def gb17742_intensity(pga_cms2, pgv_cms):
     return max(0.0, min(12.0, intensity)), ia, iv
 
 
+def exceed_prob(intensity, sigma, threshold):
+    """P(I >= threshold) = 1 - Φ((threshold - I)/σ)，正态近似。"""
+    if sigma is None or sigma <= 0:
+        return 1.0 if intensity >= threshold else 0.0
+    z = (float(threshold) - float(intensity)) / float(sigma)
+    return 0.5 * (1.0 - math.erf(z / math.sqrt(2.0)))
+
+
+def _quick_intensity(mag, r_km, zone, amp, axis="long", depth=0.0):
+    """不确定性偏导数用的轻量烈度重算（跳过边界混合/ML残差/截断，仅线性化用途）。"""
+    pga_r, pgv_r = attenuation_pga_pgv(zone, float(mag), float(r_km), axis=axis)
+    if ABSORPTION_D:
+        rhyp = math.sqrt(r_km * r_km + depth * depth)
+        absorb = 10.0 ** (-ABSORPTION_D * rhyp)
+        pga_r *= absorb
+        pgv_r *= absorb
+    pga = pga_r * amp
+    pgv = pgv_r * amp
+    if float(mag) >= SATURATION_MAG:
+        pga = min(pga, PGA_MAX_CM_S2)
+    intensity, _, _ = gb17742_intensity(pga, pgv)
+    return intensity
+
+
+def _sigma_total(mag, r_km, zone, vs30_source, source_model, deep_event, far_field,
+                 amp, axis="long", depth=0.0, sigma_att=None):
+    """多源不确定度 σ 合成（一阶误差传播）：
+    σ_I² = σ_att² + (∂I/∂M·σM)² + (∂I/∂R·σR)² + σ_site² + σ_source² + σ_extra²
+    返回 (σ_total, components_dict)。"""
+    sigma_att = sigma_att if sigma_att is not None else ZONE_SIGMA.get(zone, 0.6)
+    m = float(mag)
+    d_m = 0.05
+    i_hi = _quick_intensity(m + d_m, r_km, zone, amp, axis, depth)
+    i_lo = _quick_intensity(m - d_m, r_km, zone, amp, axis, depth)
+    d_idm = (i_hi - i_lo) / (2.0 * d_m)
+    d_r = 5.0
+    i_rp = _quick_intensity(m, r_km + d_r, zone, amp, axis, depth)
+    i_rm = _quick_intensity(m, max(0.0, r_km - d_r), zone, amp, axis, depth)
+    d_idr = (i_rp - i_rm) / (2.0 * d_r)
+    comps = {
+        "att": round(sigma_att, 3),
+        "mag": round(abs(d_idm) * MAG_SIGMA, 3),
+        "dist": round(abs(d_idr) * R_SIGMA_KM, 3),
+        "site": round(SIGMA_SITE_MAP.get(vs30_source, 0.30), 3),
+        "source": round(SIGMA_SOURCE_MAP.get(source_model, 0.25), 3),
+        "extra": round((SIGMA_EXTRA_DEEP if deep_event else 0.0) +
+                       (SIGMA_EXTRA_FAR if far_field else 0.0), 3),
+    }
+    total = math.sqrt(sum(v * v for v in comps.values()))
+    return min(total, SIGMA_MAX), comps
+
+
+def engine_health():
+    """引擎数据依赖健康检查（面板/降级监控用）。"""
+    h = {}
+    try:
+        b_meta, _b_arr = _load_borehole()
+        h["vs30_borehole"] = bool(b_meta)
+    except Exception:
+        h["vs30_borehole"] = False
+    try:
+        g_meta, _g_arr = _load_vs30()
+        h["vs30_global"] = bool(g_meta)
+    except Exception:
+        h["vs30_global"] = False
+    try:
+        h["faults"] = len(_load_gem_faults())
+    except Exception:
+        h["faults"] = 0
+    h["ml_model"] = os.path.exists(ML_MODEL)
+    return h
+
+
 # ==================== ML 残差钩子（二期） ====================
 _ml_session = None
 
@@ -1145,13 +1238,18 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
             r_used = r_used + _s * (rhyp_att - r_used)
 
     if r_used > MAX_R_KM:
+        sigma, sigma_components = _sigma_total(m, r_used, zone_used, vs30_source, source_model,
+                                               deep_event, True, amp, axis=axis,
+                                               depth=float(depth),
+                                               sigma_att=ZONE_SIGMA.get(zone_used, 0.6))
         return _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
                        0.0, 0.0, 0.0, 0.0, 0.0, far_field=r_used > FAR_FIELD_KM, truncated=True,
                        r_used=r_used, source_model=source_model, rupture=rupture,
                        envelope=envelope, strike=strike, fault_name=fault_name, deep_event=deep_event,
                        w=w, vs30_source=vs30_source, zone_blend=zone_blend, zone_neighbor=zone_neighbor,
                        mag_val=m, kappa=kappa, fault_candidates=fault_candidates,
-                       mechanism_used=mechanism_used)
+                       mechanism_used=mechanism_used, sigma_total=sigma,
+                       sigma_components=sigma_components)
 
     pga_rock, pgv_rock = attenuation_pga_pgv(zone_used, m, r_used, axis=axis)
     # 分区边界缓冲混合（对数域混合）
@@ -1178,18 +1276,23 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
         pga = max(1e-6, pga * (10 ** ml_res))
 
     far_field = r_used > FAR_FIELD_KM
-    truncated = far_field and pga < PGA_FLOOR_CM_S2
+    truncated = far_field and pga < PGA_FLOOR_CM_S2 and pgv < PGV_FLOOR_CM_S
     if truncated:
         pga = pgv = 0.0
 
     intensity, ia, iv = gb17742_intensity(pga, pgv)
+    sigma, sigma_components = _sigma_total(m, r_used, zone_used, vs30_source, source_model,
+                                           deep_event, far_field, amp, axis=axis,
+                                           depth=float(depth),
+                                           sigma_att=ZONE_SIGMA.get(zone_used, 0.6))
     return _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
                    intensity, ia, iv, pga, pgv, far_field=far_field, truncated=truncated,
                    r_used=r_used, source_model=source_model, rupture=rupture,
                    envelope=envelope, strike=strike, fault_name=fault_name, deep_event=deep_event,
                    w=w, vs30_source=vs30_source, zone_blend=zone_blend, zone_neighbor=zone_neighbor,
                    mag_val=m, kappa=kappa, fault_candidates=fault_candidates,
-                   mechanism_used=mechanism_used)
+                   mechanism_used=mechanism_used, sigma_total=sigma,
+                   sigma_components=sigma_components)
 
 
 def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
@@ -1197,18 +1300,34 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
             r_used=None, source_model="point", rupture=0.0, envelope=0.0,
             strike=None, fault_name=None, deep_event=False,
             w=0.0, vs30_source="default_fallback", zone_blend=1.0, zone_neighbor=None, mag_val=0.0,
-            kappa=2.0, fault_candidates=None, mechanism_used=None):
-    sigma = ZONE_SIGMA.get(zone_used, 0.6)
+            kappa=2.0, fault_candidates=None, mechanism_used=None,
+            sigma_total=None, sigma_components=None):
+    sigma = sigma_total if sigma_total is not None else ZONE_SIGMA.get(zone_used, 0.6)
+    sigma_components = dict(sigma_components or {}) if sigma_components else {
+        "att": round(ZONE_SIGMA.get(zone_used, 0.6), 3), "mag": 0.0, "dist": 0.0,
+        "site": 0.0, "source": 0.0, "extra": 0.0,
+    }
     no_feel = intensity < NO_FEEL_INTENSITY
     intensity = max(INTENSITY_FLOOR, min(12.0, intensity))
     r_final = r_used if r_used is not None else dist
+    p_ge_6 = exceed_prob(intensity, sigma, 6.0)
+    p_ge_7 = exceed_prob(intensity, sigma, 7.0)
+    degraded = []
+    if vs30_source == "default_fallback":
+        degraded.append("vs30_fallback")
+    if source_model == "line_radial":
+        degraded.append("source_radial")
+    elif source_model == "line_azimuth":
+        degraded.append("source_azimuth")
+    degraded = degraded or None
     chain = ("M=%.1f zone=%s%s vs30=%.0f(%s) src=%s w=%.2f k=%.2f R=%.1f Reff=%.1f "
-             "L=%.0f env=%.0f PGA=%.2f PGV=%.2f sig=%.2f deep=%d tr=%d -> I=%.2f±%.2f%s") % (
+             "L=%.0f env=%.0f PGA=%.2f PGV=%.2f sig=%.2f deep=%d tr=%d P6=%.2f -> I=%.2f±%.2f%s%s") % (
         float(mag_val), zone_used, ("+" + zone_neighbor) if zone_neighbor else "",
         vs30_used, vs30_source, source_model, w, kappa, dist, r_final,
         rupture, envelope, pga, pgv, sigma, 1 if deep_event else 0,
-        1 if truncated else 0, intensity, sigma,
-        (" fault=" + fault_name) if fault_name else "")
+        1 if truncated else 0, p_ge_6, intensity, sigma,
+        (" fault=" + fault_name) if fault_name else "",
+        (" deg=" + ",".join(degraded)) if degraded else "")
     return {
         "intensity": round(intensity, 2),
         "ia": round(ia, 2),
@@ -1240,6 +1359,10 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
         "mechanism_used": bool(mechanism_used),
         "deep_event": deep_event,
         "sigma": sigma,
+        "sigma_components": sigma_components,
+        "p_ge_6": round(p_ge_6, 3),
+        "p_ge_7": round(p_ge_7, 3),
+        "degraded": degraded,
         "intensity_range": [
             round(max(0.0, intensity - sigma), 2),
             round(min(12.0, intensity + sigma), 2),
@@ -1533,7 +1656,7 @@ def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0,
     if mag >= SATURATION_MAG:
         pga = np.minimum(pga, PGA_MAX_CM_S2)
     far = r_used_km > FAR_FIELD_KM
-    trunc = far & (pga < PGA_FLOOR_CM_S2)
+    trunc = far & (pga < PGA_FLOOR_CM_S2) & (pgv < PGV_FLOOR_CM_S)
     pga[trunc] = 0.0
     pgv[trunc] = 0.0
     pga_si = np.maximum(pga / 100.0, 1e-9)

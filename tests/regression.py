@@ -150,6 +150,45 @@ def main():
     failed += 0 if ok_a else 1
     print("方位椭圆/径向兜底: src=%s -> %s" % (r["source_model"], "PASS" if ok_a else "FAIL"))
 
+    # ---- 远场 PGV 双判据 / 多源σ / 概率烈度 / 降级标记 ----
+    # 7) 远场截断要求 PGA 与 PGV 同时低于阈值（临时把 PGV 阈值调为 0 验证判据参与）
+    r0 = ie.estimate_intensity(4.9, 23.193, 101.443, 0, 26.57, 101.71, vs30=500)
+    old_pgv_floor = ie.PGV_FLOOR_CM_S
+    ie.PGV_FLOOR_CM_S = 0.0
+    r1 = ie.estimate_intensity(4.9, 23.193, 101.443, 0, 26.57, 101.71, vs30=500)
+    ie.PGV_FLOOR_CM_S = old_pgv_floor
+    ok_pgv = r0["truncated"] and not r1["truncated"] and r0["intensity"] == 0.0
+    failed += 0 if ok_pgv else 1
+    print("远场PGV双判据: PGV阈值0.2截断=%s PGV阈值0不截断=%s -> %s" % (
+        r0["truncated"], r1["truncated"], "PASS" if ok_pgv else "FAIL"))
+
+    # 8) 多源 σ 合成：>= 分区 σ，含 M/距离/场地/震源分量，且有上限
+    r = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.82, 104.46, vs30=600)
+    comps = r["sigma_components"]
+    ok_sig = (r["sigma"] >= comps["att"] and r["sigma"] <= 1.5 and
+              all(k in comps for k in ("att", "mag", "dist", "site", "source", "extra")) and
+              comps["mag"] > 0 and comps["dist"] > 0)
+    failed += 0 if ok_sig else 1
+    print("多源σ合成: sigma=%.3f comps=%s -> %s" % (
+        r["sigma"], {k: comps[k] for k in ("att", "mag", "dist", "site", "source", "extra")},
+        "PASS" if ok_sig else "FAIL"))
+
+    # 9) 概率烈度输出
+    p_ok = abs(ie.exceed_prob(6.0, 0.6, 6.0) - 0.5) < 0.02 and \
+           abs(ie.exceed_prob(6.3, 0.6, 6.0) - 0.6915) < 0.02
+    r = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.82, 104.46, vs30=600)
+    p_ok = p_ok and 0.9 <= r["p_ge_6"] <= 1.0 and 0 <= r["p_ge_7"] <= 1.0
+    failed += 0 if p_ok else 1
+    print("概率烈度: P(I=6,σ=.6,≥6)=%.3f 汶川P6=%.3f P7=%.3f -> %s" % (
+        ie.exceed_prob(6.0, 0.6, 6.0), r["p_ge_6"], r["p_ge_7"], "PASS" if p_ok else "FAIL"))
+
+    # 10) 降级标记：无断层+Vs30 缺失时应有 degraded 标记
+    r = ie.estimate_intensity(7.3, 32.0, 140.0, 300, 34.0, 141.0)
+    deg = r.get("degraded") or []
+    ok_deg = any("source_" in str(d) for d in deg) and "vs30_fallback" in deg
+    failed += 0 if ok_deg else 1
+    print("降级标记: degraded=%s -> %s" % (deg, "PASS" if ok_deg else "FAIL"))
+
     print("\n%s" % ("全部通过" if failed == 0 else "存在 %d 项失败" % failed))
     sys.exit(1 if failed else 0)
 
