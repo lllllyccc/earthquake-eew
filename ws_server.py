@@ -109,6 +109,8 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         level, sound, call = "critical", sound_type, "1"
     else:
         level, sound, call = "active", sound_type, "0"
+    if is_test:
+        level, sound, call = "active", (sound_type if sound_type != "normal" else "electronic"), "0"
     url = f"{base_push_url}/{title}/{body}"
     panel_base = (loc_cfg.get("PANEL_URL") or "https://eew.example.com").rstrip("/")
     detail_qs = urlencode({
@@ -268,6 +270,7 @@ def process_event(event_data, dedup_key=None):
         return event_results
 
     logger.info("EEW [%s]: %s M%.1f depth=%skm%s", api_source, eq_loc, mag, depth, " (最终报)" if is_final else "")
+    log_ws_event("INFO", "EEW [{}]: {} M{} depth={}km{}".format(api_source, eq_loc, mag, depth, " (最终报)" if is_final else ""))
 
     for loc in SharedState.get_config():
         distance = calculate_distance(float(loc["MY_LAT"]), float(loc["MY_LNG"]), eq_lat, eq_lng)

@@ -149,6 +149,11 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         level = "active"
         sound = sound_type
         call = "0"
+
+    if is_test:
+        level = "active"
+        sound = sound_type if sound_type != "normal" else "electronic"
+        call = "0"
     
     url = f"{base_push_url}/{title}/{body}"
     panel_base = (loc_cfg.get("PANEL_URL") or "https://eew.example.com").rstrip("/")
@@ -404,6 +409,7 @@ def backup_polling_thread():
                 mag = props.get("mag", 0)
                 eq_loc = props.get("place", "未知")
                 eq_time = props.get("time", 0) / 1000
+                eq_depth = coords[2] if len(coords) > 2 else 0
                 
                 if time.time() - eq_time > 300:
                     continue
@@ -445,7 +451,8 @@ def backup_polling_thread():
                     "Location": eq_loc,
                     "Mag": mag,
                     "Latitude": eq_lat,
-                    "Longitude": eq_lng
+                    "Longitude": eq_lng,
+                    "Depth": eq_depth
                 }
                 log_earthquake_event(backup_event, event_results)
                 ws_status["last_event"] = f"{eq_loc} M{mag}"
@@ -488,6 +495,7 @@ def p2pquake_websocket_thread():
                     eq_lng = hypocenter.get("longitude", 0)
                     mag = hypocenter.get("magnitude", 0)
                     eq_loc = hypocenter.get("name", "日本近海")
+                    eq_depth = hypocenter.get("depth", 0)
                     max_scale = eq.get("maxScale", 0)
                     
                     if eq_lat == 0 and eq_lng == 0:
@@ -533,6 +541,7 @@ def p2pquake_websocket_thread():
                         "api": "p2pquake",
                         "Location": eq_loc,
                         "Mag": mag,
+                        "Depth": eq_depth,
                         "Latitude": eq_lat,
                         "Longitude": eq_lng
                     }
@@ -1240,6 +1249,8 @@ def log_earthquake_event(event_data, results):
             "magnitude": event_data.get("Mag", 0),
             "latitude": event_data.get("Latitude", 0),
             "longitude": event_data.get("Longitude", 0),
+            "depth": event_data.get("Depth", 0),
+            "is_final": bool(event_data.get("isFinal", False)),
             "results": results
         }
         events.append(event)
@@ -1288,6 +1299,8 @@ def view_logs(min_mag: float = 0, triggered_only: int = 0):
         mag_class = "mag-major" if float(mag) >= 5 else "mag-moderate" if float(mag) >= 3 else "mag-minor"
         triggered_any = any(r["triggered"] for r in ev.get("results", []))
         card_class = "card-triggered" if triggered_any else "card-normal"
+        depth_val = ev.get("depth")
+        depth_str = "—" if depth_val is None else f"{depth_val}km"
         
         cards_html += f"""
         <div class="event-card {card_class}">
@@ -1298,7 +1311,7 @@ def view_logs(min_mag: float = 0, triggered_only: int = 0):
                 </div>
                 <span class="event-time">{escape(ev.get('time', ''))}</span>
             </div>
-            <div class="event-meta">来源: {escape(ev.get('source', ''))} | 坐标: {ev.get('latitude', 0)}, {ev.get('longitude', 0)}</div>
+            <div class="event-meta">来源: {escape(ev.get('source', ''))} | 坐标: {ev.get('latitude', 0)}, {ev.get('longitude', 0)} | 深度: {depth_str} | {'最终报' if ev.get('is_final') else '速报'}</div>
             <div class="results-box">{results_html}</div>
         </div>"""
 
