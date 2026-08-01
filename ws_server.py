@@ -9,9 +9,12 @@ from urllib.parse import urlencode
 from websocket import create_connection
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import intensity_engine as engine_module
 from intensity_engine import estimate_intensity as engine_estimate_intensity
 from intensity_engine import jitter_accept as engine_jitter_accept
 from intensity_engine import apply_config as engine_apply_config
+from usgs_mechanism import start_poller as start_usgs_mech_poller
+from usgs_mechanism import event_time_epoch
 
 engine_apply_config()  # 读取 engine_config.json（环境变量优先）
 
@@ -91,14 +94,17 @@ def calculate_intensity(mag, distance, depth=0):
     return _engine_compat(mag, distance, depth)
 
 
-def calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth):
+def calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth, event_time=None):
     """调用新引擎评估单点烈度，返回 (local_intensity, detail_dict)。"""
     res = engine_estimate_intensity(
         mag, eq_lat, eq_lng, depth or 0,
         float(loc["MY_LAT"]), float(loc["MY_LNG"]),
         zone=loc.get("ZONE") or None,
+        event_time=event_time,
     )
     return res["intensity"], res
+
+
 
 def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0, is_test=False, distance_km=0):
     title = f"🚨地震预警({'测试' if is_test else loc_cfg['name']})"
@@ -222,6 +228,7 @@ def process_eqlist(event_data):
             mag, _mag_type = normalize_magnitude(mag, msg_type)
             eq_loc = eq.get("location") or eq.get("placeName") or "未知"
             depth = parse_depth(eq.get("depth", 0))
+            event_time = event_time_epoch(eq)
 
             if mag <= 0 or eq_lat < -90 or eq_lat > 90 or eq_lng < -180 or eq_lng > 180:
                 continue
@@ -238,7 +245,7 @@ def process_eqlist(event_data):
             }
             event_results = []
             for loc in SharedState.get_config():
-                local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth)
+                local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth, event_time)
                 distance = ires["dist_km"]
                 countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
                 event_results.append({
@@ -288,6 +295,7 @@ def process_event(event_data, dedup_key=None):
     event_id = str(event_data.get("EventID") or event_data.get("ID") or event_data.get("id") or "")
     is_final = bool(event_data.get("isFinal", False))
     is_cancel = bool(event_data.get("isCancel", False))
+    event_time = event_time_epoch(event_data)
 
     if mag <= 0 or eq_lat < -90 or eq_lat > 90 or eq_lng < -180 or eq_lng > 180:
         logger.warning("跳过无效地震数据: %s M%.1f (%.2f, %.2f)", eq_loc, mag, eq_lat, eq_lng)
@@ -331,7 +339,7 @@ def process_event(event_data, dedup_key=None):
     log_ws_event("INFO", "EEW [{}]: {} M{}({}) depth={}km{}".format(api_source, eq_loc, mag, _mag_type, depth, " (最终报)" if is_final else ""))
 
     for loc in SharedState.get_config():
-        local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth)
+        local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth, event_time)
         distance = ires["dist_km"]
         countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
         min_i = float(loc["MIN_INTENSITY"])
@@ -459,7 +467,7 @@ def p2p_loop():
                     if _wolfx_status.get("ws_connected"):
                         continue
                     logger.info("[P2P] 地震: %s M%.1f depth=%skm", eq_loc, mag, eq_depth)
-                    event_data = {"type":"eew","api":"p2pquake","Location":eq_loc,"Mag":mag,"Latitude":eq_lat,"Longitude":eq_lng,"Depth":eq_depth}
+                    event_data = {"type":"eew","api":"p2pquake","Location":eq_loc,"Mag":mag,"Latitude":eq_lat,"Longitude":eq_lng,"Depth":eq_depth, "time": eq.get("time")}
                     dedup_key = "p2p:{}|{:.2f}|{:.2f}".format(eq.get("time", ""), eq_lat, eq_lng)
                     process_event(event_data, dedup_key=dedup_key)
                     SharedState.update_status({"last_data": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "last_event": "{} M{}".format(eq_loc, mag), "backup_active": True, "backup_source": "P2P"})
@@ -500,6 +508,7 @@ def usgs_loop():
                     "Latitude": coords[1],
                     "Longitude": coords[0],
                     "Depth": coords[2] if len(coords) > 2 else 0,
+                    "time": props.get("time", 0) / 1000.0,
                 }
                 dedup_key = "usgs:{}".format(feature.get("id", ""))
                 process_event(event_data, dedup_key=dedup_key)
@@ -520,4 +529,10 @@ if __name__ == "__main__":
     threading.Thread(target=p2p_loop, daemon=True, name="p2p-backup").start()
     threading.Thread(target=usgs_loop, daemon=True, name="usgs-backup").start()
     threading.Thread(target=status_heartbeat, daemon=True, name="status-hb").start()
+    # USGS 机制解延迟更新（延迟几分钟后拉取，按 50km/10min/0.5级 匹配覆盖断层走向）
+    start_usgs_mech_poller(
+        engine_module,
+        min_mag=5.0, delay_s=180, poll_s=60, lookback_h=3.0,
+        on_update=lambda n: SharedState.update_status({"usgs_mech_updated": n}),
+    )
     wolfx_loop()

@@ -11,6 +11,7 @@
 
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import intensity_engine as ie
@@ -103,6 +104,51 @@ def main():
     ok_c = "chain" in r and "vs30_source" in r and "zone_blend" in r
     failed += 0 if ok_c else 1
     print("链路日志字段: %s" % ("PASS" if ok_c else "FAIL"))
+
+    # ---- 震源几何优化（GEM断层库 / 概率加权 / κ(M) / 本地化破裂长度 / 机制解） ----
+    # 1) GEM 候选：汶川应命中龙门山系断层且概率归一
+    cands = ie.candidates_for(31.0, 103.4, mag=8.0)
+    ok_g = len(cands) >= 2 and abs(sum(c["prob"] for c in cands) - 1.0) < 1e-6
+    failed += 0 if ok_g else 1
+    print("GEM 断层候选: n=%d 概率和=%.3f -> %s" % (len(cands), sum(c["prob"] for c in cands), "PASS" if ok_g else "FAIL"))
+
+    # 2) κ(M)：下限 2.0，M>=8.5 后 2.5，单调过渡
+    k60, k70, k85, k90 = ie.envelope_factor(6.0), ie.envelope_factor(7.0), ie.envelope_factor(8.5), ie.envelope_factor(9.0)
+    ok_k = abs(k60 - 2.0) < 1e-9 and abs(k85 - 2.5) < 1e-9 and k70 < k85 and abs(k90 - 2.5) < 1e-9
+    failed += 0 if ok_k else 1
+    print("包络系数 κ(M): 6.0=%.3f 7.0=%.3f 8.5=%.3f 9.0=%.3f -> %s" % (k60, k70, k85, k90, "PASS" if ok_k else "FAIL"))
+
+    # 3) 破裂长度本地化（Wells-Coppersmith 分类型 SRL）
+    l_ss = ie.rupture_length_km(8.0, "Sinistral")
+    l_rv = ie.rupture_length_km(8.0, "Reverse")
+    l_df = ie.rupture_length_km(8.0)
+    ok_l = 210 <= l_ss <= 260 and 220 <= l_rv <= 270 and 170 <= l_df <= 210
+    failed += 0 if ok_l else 1
+    print("破裂长度本地化: 走滑M8=%.0f 逆冲M8=%.0f 全类型M8=%.0f -> %s" % (l_ss, l_rv, l_df, "PASS" if ok_l else "FAIL"))
+
+    # 4) 机制解延迟更新匹配（50km / 10min / 0.5级）
+    ie.register_focal_mechanism(31.0, 103.4, time.time() - 120, 8.0, 60.0, dip=50.0,
+                                rake=120.0, event_id="reg_test_mech", name="USGS机制解测试")
+    ok_m1 = ie.match_focal_mechanism(31.1, 103.5, time.time() - 100, 8.1) is not None
+    ok_m2 = ie.match_focal_mechanism(33.0, 106.0, time.time() - 100, 8.1) is None   # 距离 > 50km
+    ok_m3 = ie.match_focal_mechanism(31.1, 103.5, time.time() - 3600, 8.1) is None  # 时间 > 10min
+    ok_m4 = ie.match_focal_mechanism(31.1, 103.5, time.time() - 100, 7.0) is None   # 震级差 > 0.5
+    ok_m = ok_m1 and ok_m2 and ok_m3 and ok_m4
+    failed += 0 if ok_m else 1
+    print("机制解匹配(50km/10min/0.5级): 命中=%s 距离拒=%s 时间拒=%s 震级拒=%s -> %s" % (
+        ok_m1, ok_m2, ok_m3, ok_m4, "PASS" if ok_m else "FAIL"))
+
+    # 5) 机制解命中后覆盖断层库走向
+    r = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.82, 104.46, vs30=600, event_time=time.time() - 120)
+    ok_o = r["mechanism_used"] and abs((r["strike"] or 0) - 60.0) < 0.5
+    failed += 0 if ok_o else 1
+    print("机制解覆盖走向: strike=%.1f mech=%s -> %s" % (r["strike"], r["mechanism_used"], "PASS" if ok_o else "FAIL"))
+
+    # 6) 无断层命中区（远海）应走方位椭圆/径向兜底
+    r = ie.estimate_intensity(7.3, 32.0, 140.0, 300, 34.0, 141.0, vs30=500)
+    ok_a = r["source_model"] in ("line_radial", "line_azimuth")
+    failed += 0 if ok_a else 1
+    print("方位椭圆/径向兜底: src=%s -> %s" % (r["source_model"], "PASS" if ok_a else "FAIL"))
 
     print("\n%s" % ("全部通过" if failed == 0 else "存在 %d 项失败" % failed))
     sys.exit(1 if failed else 0)

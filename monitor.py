@@ -17,6 +17,7 @@ from fastapi import FastAPI, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import intensity_engine as engine_module
 from intensity_engine import (
     estimate_intensity as engine_estimate_intensity,
     grid_intensity as engine_grid_intensity,
@@ -25,6 +26,8 @@ from intensity_engine import (
     apply_config as engine_apply_config,
     engine_params as engine_params,
 )
+from usgs_mechanism import start_poller as start_usgs_mech_poller
+from usgs_mechanism import event_time_epoch
 
 engine_apply_config()  # 读取 engine_config.json（环境变量优先）
 
@@ -57,6 +60,8 @@ backup_status = {
     "last_check": None,
     "last_event_id": None
 }
+
+mech_status = {"last_check": None, "updated": 0}
 
 processed_events = set()
 MAX_PROCESSED_EVENTS = 1000
@@ -120,13 +125,14 @@ def calculate_intensity(mag, distance, depth=0):
     return _engine_compat(mag, distance, depth)
 
 
-def calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth):
+def calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth, event_time=None):
     """调用新引擎评估单点烈度，返回 (local_intensity, detail_dict)。
     detail 含 pga/pgv/zone/vs30 等字段，供日志与事件记录使用。"""
     res = engine_estimate_intensity(
         mag, eq_lat, eq_lng, depth or 0,
         float(loc["MY_LAT"]), float(loc["MY_LNG"]),
         zone=loc.get("ZONE") or None,
+        event_time=event_time,
     )
     return res["intensity"], res
 
@@ -229,10 +235,11 @@ def process_eew_data(raw_message):
         eq_loc = event_data.get("HypoCenter", event_data.get("Location", "未知"))
         depth = float(event_data.get("Depth", 0) or 0)
         logger.info("收到EEW [%s]: %s %.1f级 (%.2f, %.2f) 深度%skm", api_source, eq_loc, mag, eq_lat, eq_lng, depth)
+        event_time = event_time_epoch(event_data)
         
         event_results = []
         for loc in locations_list:
-            local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth)
+            local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth, event_time)
             distance = ires["dist_km"]
             countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
             
@@ -456,7 +463,7 @@ def backup_polling_thread():
                 locations_list = load_config()
                 event_results = []
                 for loc in locations_list:
-                    local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, eq_depth)
+                    local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, eq_depth, event_time=eq_time)
                     distance = ires["dist_km"]
                     countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
                     
@@ -557,8 +564,9 @@ def p2pquake_websocket_thread():
                     
                     locations_list = load_config()
                     event_results = []
+                    event_time = event_time_epoch(eq)
                     for loc in locations_list:
-                        local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, eq_depth)
+                        local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, eq_depth, event_time)
                         distance = ires["dist_km"]
                         countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
                         
@@ -632,6 +640,11 @@ app = FastAPI()
 @app.on_event("startup")
 def _start_background_threads():
     """后台线程已移至 ws_server.py 独立进程运行"""
+    # USGS 机制解延迟更新（本进程的面板/网格计算也要用到，独立注册一份）
+    start_usgs_mech_poller(
+        engine_module,
+        min_mag=5.0, delay_s=180, poll_s=60, lookback_h=3.0,
+    )
     logger.info("monitor Web 面板已启动 (数据采集由 ws-server 进程负责)")
 
 # ==== ws_server.py 需要的 API ====
@@ -648,6 +661,7 @@ class WsStatusUpdate(BaseModel):
     backup_active: bool | None = None
     backup_source: str | None = None
     last_check: str | None = None
+    usgs_mech_updated: int | None = None
 
 @app.post("/api/ws_status")
 def update_ws_status(data: WsStatusUpdate):
@@ -659,6 +673,7 @@ def update_ws_status(data: WsStatusUpdate):
         "ws_reconnects": "reconnect_count",
         "backup_active": "active",
         "backup_source": "source",
+        "usgs_mech_updated": "updated",
     }
     for k, v in d.items():
         mapped = key_map.get(k, k)
@@ -666,6 +681,8 @@ def update_ws_status(data: WsStatusUpdate):
             ws_status[mapped] = v
         elif mapped in backup_status:
             backup_status[mapped] = v
+        elif mapped in mech_status:
+            mech_status[mapped] = v
     return {"ok": True}
 
 @app.get("/api/config")
@@ -687,6 +704,8 @@ def api_status():
         "backup_active": backup_status.get("active", False),
         "backup_source": backup_status.get("source", ""),
         "backup_last_check": backup_status.get("last_check"),
+        "usgs_mech_updated": mech_status.get("updated", 0),
+        "usgs_mech_last_check": mech_status.get("last_check"),
         "cpu": psutil.cpu_percent(),
         "memory": psutil.virtual_memory().percent
     }

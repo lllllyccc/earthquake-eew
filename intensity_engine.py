@@ -33,6 +33,8 @@
 import math
 import os
 import json
+import threading
+import time
 
 try:
     import numpy as np
@@ -69,6 +71,20 @@ JMA_LARGE_OFFSET = float(os.environ.get("EEW_JMA_LARGE_OFFSET", "0.3"))   # JMA 
 ZONE_BUFFER_KM = float(os.environ.get("EEW_ZONE_BUFFER_KM", "40"))        # 分区边界缓冲混合宽度
 MAG_JUMP_TOLERANCE = float(os.environ.get("EEW_MAG_JUMP_TOLERANCE", "0.2"))      # 震级上修采用阈值
 MAG_DOWNGRADE_TOLERANCE = float(os.environ.get("EEW_MAG_DOWNGRADE_TOLERANCE", "0.3"))  # 震级下调确认阈值
+FAULT_RADIUS_KM = float(os.environ.get("EEW_FAULT_RADIUS_KM", "100"))            # GEM 断层候选搜索半径（km）
+FAULT_CANDIDATE_MAX = int(os.environ.get("EEW_FAULT_CANDIDATE_MAX", "5"))      # 参与概率加权的断层候选数
+FAULT_PROB_SIGMA_KM = float(os.environ.get("EEW_FAULT_PROB_SIGMA_KM", "40"))     # 距离似然 sigma（km）
+FAULT_MIN_PROB = float(os.environ.get("EEW_FAULT_MIN_PROB", "0.05"))          # 分配概率下限
+FAULT_RUP_POWER = float(os.environ.get("EEW_FAULT_RUP_POWER", "4"))          # 多候选 R_rup soft-min 融合幂指数
+KAPPA_MIN = float(os.environ.get("EEW_KAPPA_MIN", "2.0"))                        # 包络系数 κ 下限（用户确认 2.0）
+KAPPA_MAX = float(os.environ.get("EEW_KAPPA_MAX", "2.5"))                        # 特大地震包络系数上限
+KAPPA_M_MIN = float(os.environ.get("EEW_KAPPA_M_MIN", "6.5"))                    # κ(M) 过渡起始震级
+KAPPA_M_MAX = float(os.environ.get("EEW_KAPPA_M_MAX", "8.5"))                    # κ(M) 过渡终点震级
+AZIMUTH_SIGMA_DEG = float(os.environ.get("EEW_AZIMUTH_SIGMA_DEG", "15"))         # 方位不确定度（度），用于径向兜底线源
+AZIMUTH_SAMPLES = int(os.environ.get("EEW_AZIMUTH_SAMPLES", "7"))                # 方位兜底采样数（含中心）
+MECH_MATCH_DIST_KM = float(os.environ.get("EEW_MECH_MATCH_DIST_KM", "50"))       # 机制解更新匹配容差（km）
+MECH_MATCH_TIME_S = float(os.environ.get("EEW_MECH_MATCH_TIME_S", "600"))      # 机制解更新匹配容差（秒，10min）
+MECH_MATCH_MAG = float(os.environ.get("EEW_MECH_MATCH_MAG", "0.5"))          # 机制解更新匹配容差（0.5 级）
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 VS30_BIN = os.environ.get("EEW_VS30_FILE", os.path.join(_BASE_DIR, "data", "vs30_china.bin"))
@@ -89,6 +105,20 @@ _ENGINE_CFG = {
     "ZONE_BUFFER_KM": ("ZONE_BUFFER_KM", "EEW_ZONE_BUFFER_KM"),
     "MAG_JUMP_TOLERANCE": ("MAG_JUMP_TOLERANCE", "EEW_MAG_JUMP_TOLERANCE"),
     "MAG_DOWNGRADE_TOLERANCE": ("MAG_DOWNGRADE_TOLERANCE", "EEW_MAG_DOWNGRADE_TOLERANCE"),
+    "FAULT_RADIUS_KM": ("FAULT_RADIUS_KM", "EEW_FAULT_RADIUS_KM"),
+    "FAULT_CANDIDATE_MAX": ("FAULT_CANDIDATE_MAX", "EEW_FAULT_CANDIDATE_MAX"),
+    "FAULT_PROB_SIGMA_KM": ("FAULT_PROB_SIGMA_KM", "EEW_FAULT_PROB_SIGMA_KM"),
+    "FAULT_MIN_PROB": ("FAULT_MIN_PROB", "EEW_FAULT_MIN_PROB"),
+    "FAULT_RUP_POWER": ("FAULT_RUP_POWER", "EEW_FAULT_RUP_POWER"),
+    "KAPPA_MIN": ("KAPPA_MIN", "EEW_KAPPA_MIN"),
+    "KAPPA_MAX": ("KAPPA_MAX", "EEW_KAPPA_MAX"),
+    "KAPPA_M_MIN": ("KAPPA_M_MIN", "EEW_KAPPA_M_MIN"),
+    "KAPPA_M_MAX": ("KAPPA_M_MAX", "EEW_KAPPA_M_MAX"),
+    "AZIMUTH_SIGMA_DEG": ("AZIMUTH_SIGMA_DEG", "EEW_AZIMUTH_SIGMA_DEG"),
+    "AZIMUTH_SAMPLES": ("AZIMUTH_SAMPLES", "EEW_AZIMUTH_SAMPLES"),
+    "MECH_MATCH_DIST_KM": ("MECH_MATCH_DIST_KM", "EEW_MECH_MATCH_DIST_KM"),
+    "MECH_MATCH_TIME_S": ("MECH_MATCH_TIME_S", "EEW_MECH_MATCH_TIME_S"),
+    "MECH_MATCH_MAG": ("MECH_MATCH_MAG", "EEW_MECH_MATCH_MAG"),
 }
 
 
@@ -271,10 +301,88 @@ FAULT_STRIKES_DEFAULT = [
     ("小江断裂带", 23.0, 26.5, 102.5, 104.5, 10.0),
     ("红河断裂带", 22.0, 26.0, 100.0, 103.5, 135.0),
 ]
-_fault_db = None
+_fault_db = None          # 旧版 6 元组方框库（向后兼容，最后兜底）
+_gem_faults = None        # GEM 全球活动断层（折线几何）
+_mech_overrides = []      # 已注册的震源机制解（USGS 延迟更新）
+_MECH_LOCK = threading.Lock()
+
+# 破裂长度系数注册表（log10(SRL)=B*M+A，km）：
+# 走滑/逆冲/正断来自 Wells & Coppersmith (1994) 地表破裂长度 SRL；
+# 默认（未知破裂类型）仍用 RUPTURE_A/B 全类型地下破裂长度。
+RUPTURE_COEFS = {
+    "strike_slip": {"A": -3.55, "B": 0.74},
+    "reverse": {"A": -1.05, "B": 0.43},
+    "normal": {"A": -2.04, "B": 0.50},
+    # Blaser et al. (2010) 俯冲带系数尚未核实原文，暂占位不启用
+    "subduction_interface": None,
+    "subduction_intraslab": None,
+}
+GEM_FAULT_FILE = os.environ.get("EEW_GEM_FAULT_FILE", os.path.join(_BASE_DIR, "data", "faults_gem.json"))
+GEM_LOCAL_FAULT_FILE = os.environ.get("EEW_GEM_LOCAL_FAULT_FILE", os.path.join(_BASE_DIR, "data", "faults_local.json"))
+
+
+def _parse_triplet(v):
+    """解析 GEM 的 (值,最小值,最大值) 三元组字符串/数值，返回主值或 None。"""
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v).strip().strip("()[]").replace(" ", "")
+    try:
+        parts = [float(x) for x in s.split(",") if x]
+        return parts[0] if parts else None
+    except ValueError:
+        return None
+
+
+def _load_gem_faults():
+    """加载 GEM 全球活动断层（data/faults_gem.json，可被 faults_local.json 追加/覆盖）。
+    预计算每条断层的包围盒与线段集；折线点统一为 (lat, lng)。"""
+    global _gem_faults
+    if _gem_faults is not None:
+        return _gem_faults
+    faults = []
+    for path in (GEM_LOCAL_FAULT_FILE, GEM_FAULT_FILE):
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            items = data.get("faults", data) if isinstance(data, dict) else data
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                tr = it.get("trace") or []
+                pts = []
+                for p in tr:
+                    if isinstance(p, (list, tuple)) and len(p) >= 2:
+                        try:
+                            pts.append((float(p[1]), float(p[0])))
+                        except (TypeError, ValueError):
+                            continue
+                if len(pts) < 2:
+                    continue
+                lats = [p[0] for p in pts]
+                lngs = [p[1] for p in pts]
+                faults.append({
+                    "id": str(it.get("id") or ("local:%d" % len(faults))),
+                    "name": str(it.get("name") or it.get("id") or "fault"),
+                    "slip_type": str(it.get("slip_type") or ""),
+                    "dip": _parse_triplet(it.get("dip")),
+                    "rake": _parse_triplet(it.get("rake")),
+                    "slip_rate": _parse_triplet(it.get("slip_rate")),
+                    "trace": pts,
+                    "bbox": (min(lats), max(lats), min(lngs), max(lngs)),
+                    "segments": [(pts[i], pts[i + 1]) for i in range(len(pts) - 1)],
+                })
+        except Exception as e:
+            print("[intensity_engine] 断层库加载失败 %s: %s" % (path, e))
+    _gem_faults = faults
+    return _gem_faults
 
 
 def _load_fault_db():
+    """旧版 6 元组方框库（名称, lat1, lat2, lng1, lng2, 走向），保留向后兼容。"""
     global _fault_db
     if _fault_db is not None:
         return _fault_db
@@ -295,16 +403,205 @@ def _load_fault_db():
 
 
 def strike_for(lat, lng):
-    """查询震中所在断裂带走向；未命中返回 (None, None)。"""
+    """旧版方框库走向查询；未命中返回 (None, None)。仅供向后兼容。"""
     for name, la1, la2, lo1, lo2, strike in _load_fault_db():
         if la1 <= lat <= la2 and lo1 <= lng <= lo2:
             return float(strike), name
     return None, None
 
 
-def rupture_length_km(mag):
-    """由震级估计破裂长度（km），默认 Wells-Coppersmith(1994) 全类型地下破裂长度。"""
-    return 10.0 ** (RUPTURE_B * float(mag) + RUPTURE_A)
+def _pt_to_polyline_km(lat, lng, pts, eq_lat, eq_lng):
+    """点到折线的最小距离（km）；同时返回最近线段的局地走向（°北偏东）。"""
+    lat0, lng0 = eq_lat, eq_lng
+    kx = 111.32 * math.cos(math.radians(lat0))
+    ex, ey = (lng - lng0) * kx, (lat - lat0) * 111.32
+    best = float("inf")
+    best_strike = None
+    for i in range(len(pts) - 1):
+        (la1, ln1), (la2, ln2) = pts[i], pts[i + 1]
+        ax, ay = (ln1 - lng0) * kx, (la1 - lat0) * 111.32
+        bx, by = (ln2 - lng0) * kx, (la2 - lat0) * 111.32
+        dx, dy = bx - ax, by - ay
+        denom = dx * dx + dy * dy
+        if denom > 0:
+            t = ((ex - ax) * dx + (ey - ay) * dy) / denom
+            t = max(0.0, min(1.0, t))
+            cx, cy = ax + t * dx, ay + t * dy
+            d = math.hypot(ex - cx, ey - cy)
+        else:
+            d = math.hypot(ex - ax, ey - ay)
+        if d < best:
+            best = d
+            best_strike = math.degrees(math.atan2(dx, dy)) % 360.0
+    return best, best_strike
+
+
+def _nearest_fault_strike(eq_lat, eq_lng, radius_km=300.0):
+    """径向兜底时取区域最近断层走向作为方位先验；找不到返回 None（纯径向）。"""
+    dlat = radius_km / 111.32
+    dlng = radius_km / (111.32 * math.cos(math.radians(eq_lat)))
+    best_d, best_strike = float("inf"), None
+    for f in _load_gem_faults():
+        bmin_lat, bmax_lat, bmin_lng, bmax_lng = f["bbox"]
+        if bmax_lat < eq_lat - dlat or bmin_lat > eq_lat + dlat:
+            continue
+        if bmax_lng < eq_lng - dlng or bmin_lng > eq_lng + dlng:
+            continue
+        d, st = _pt_to_polyline_km(eq_lat, eq_lng, f["trace"], eq_lat, eq_lng)
+        if d < best_d:
+            best_d, best_strike = d, st
+    return best_strike
+
+
+def register_focal_mechanism(lat, lng, time_epoch, mag, strike, dip=None, rake=None,
+                             source="usgs", event_id=None, name=""):
+    """注册一次震源机制解（USGS 延迟更新）。按事件ID去重，同事件更新则替换。
+    仅保留最近 2 小时内的条目。"""
+    global _mech_overrides
+    entry = {
+        "id": event_id, "name": name or ("机制解 %s" % (event_id or "")),
+        "lat": float(lat), "lng": float(lng), "time": float(time_epoch),
+        "mag": float(mag), "strike": float(strike) % 360.0,
+        "dip": float(dip) if dip is not None else None,
+        "rake": float(rake) if rake is not None else None,
+        "source": source, "registered": time.time(),
+    }
+    with _MECH_LOCK:
+        _mech_overrides = [o for o in _mech_overrides if o["time"] >= time.time() - 2 * 3600]
+        if event_id:
+            _mech_overrides = [o for o in _mech_overrides if o.get("id") != event_id]
+        _mech_overrides.append(entry)
+        if len(_mech_overrides) > 200:
+            _mech_overrides = _mech_overrides[-200:]
+
+
+def match_focal_mechanism(lat, lng, time_epoch=None, mag=None):
+    """按 50km / 10min / 0.5级 容差匹配已注册机制解；返回最佳匹配项或 None。"""
+    t = float(time_epoch) if time_epoch is not None else time.time()
+    best, best_score = None, None
+    with _MECH_LOCK:
+        for o in _mech_overrides:
+            if o["time"] < time.time() - 2 * 3600:
+                continue
+            if abs(o["time"] - t) > MECH_MATCH_TIME_S:
+                continue
+            d = calculate_distance(lat, lng, o["lat"], o["lng"])
+            if d > MECH_MATCH_DIST_KM:
+                continue
+            if mag is not None and abs(float(mag) - o["mag"]) > MECH_MATCH_MAG:
+                continue
+            score = d / 100.0 + abs(o["time"] - t) / 3600.0
+            if best_score is None or score < best_score:
+                best_score, best = score, o
+    return best
+
+
+def _rupture_class(slip_type):
+    st = (slip_type or "").lower()
+    if "strike" in st or "sinistral" in st or "dextral" in st:
+        return "strike_slip"
+    if "reverse" in st or "thrust" in st:
+        return "reverse"
+    if "normal" in st:
+        return "normal"
+    if "subduction" in st or "interface" in st or "intraslab" in st:
+        return "subduction_interface"
+    return None
+
+
+def rupture_length_km(mag, slip_type=None):
+    """由震级估计破裂长度（km）。
+    - 已知破裂类型：Wells & Coppersmith (1994) 对应 SRL 系数（走滑/逆冲/正断）；
+    - 未知类型：默认全类型地下破裂长度（RUPTURE_A/B）。"""
+    m = float(mag)
+    cls = _rupture_class(slip_type)
+    coef = RUPTURE_COEFS.get(cls) if cls else None
+    if coef:
+        return 10.0 ** (coef["B"] * m + coef["A"])
+    return 10.0 ** (RUPTURE_B * m + RUPTURE_A)
+
+
+def envelope_factor(mag):
+    """包络系数 κ(M)：M<=KAPPA_M_MIN 恒为 KAPPA_MIN（2.0）；
+    KAPPA_M_MIN~KAPPA_M_MAX smoothstep 过渡到 KAPPA_MAX；之后恒为 KAPPA_MAX。"""
+    m = float(mag)
+    if m <= KAPPA_M_MIN:
+        return float(KAPPA_MIN)
+    if m >= KAPPA_M_MAX:
+        return float(KAPPA_MAX)
+    t = (m - KAPPA_M_MIN) / (KAPPA_M_MAX - KAPPA_M_MIN)
+    s = 3.0 * t * t - 2.0 * t * t * t
+    return KAPPA_MIN + (KAPPA_MAX - KAPPA_MIN) * s
+
+
+def candidates_for(eq_lat, eq_lng, time_epoch=None, mag=None):
+    """获取震中附近断层候选（GEM + USGS 机制解覆盖），按概率降序。
+    机制解命中时直接以机制解为唯一候选（覆盖断层库走向）。
+    返回 list[dict]: fault_id/name/strike/dip/rake/slip_type/distance_km/prob/is_override"""
+    ov = match_focal_mechanism(eq_lat, eq_lng, time_epoch, mag)
+    if ov is not None:
+        return [{
+            "fault_id": ov.get("id") or "usgs_mech",
+            "name": ov.get("name") or "USGS机制解",
+            "strike": ov["strike"],
+            "dip": ov.get("dip"),
+            "rake": ov.get("rake"),
+            "slip_type": "mechanism",
+            "distance_km": 0.0,
+            "prob": 1.0,
+            "is_override": True,
+        }]
+    cands = []
+    dlat = FAULT_RADIUS_KM / 111.32
+    dlng = FAULT_RADIUS_KM / (111.32 * math.cos(math.radians(eq_lat)))
+    for f in _load_gem_faults():
+        bmin_lat, bmax_lat, bmin_lng, bmax_lng = f["bbox"]
+        if bmax_lat < eq_lat - dlat or bmin_lat > eq_lat + dlat:
+            continue
+        if bmax_lng < eq_lng - dlng or bmin_lng > eq_lng + dlng:
+            continue
+        d, st = _pt_to_polyline_km(eq_lat, eq_lng, f["trace"], eq_lat, eq_lng)
+        if d <= FAULT_RADIUS_KM and st is not None:
+            cands.append({
+                "fault_id": f["id"], "name": f["name"], "strike": st,
+                "dip": f.get("dip"), "rake": f.get("rake"),
+                "slip_type": f.get("slip_type", ""),
+                "distance_km": d, "prob": 0.0, "is_override": False,
+                "slip_rate": f.get("slip_rate"), "trace": f["trace"],
+            })
+    if not cands:
+        return []
+    scored = []
+    for c in cands:
+        like = math.exp(-(c["distance_km"] ** 2) / (2.0 * FAULT_PROB_SIGMA_KM ** 2))
+        prior = 1.0
+        sr = c.get("slip_rate")
+        if sr is not None and sr > 0:
+            prior = min(3.0, 1.0 + math.log10(1.0 + sr))
+        scored.append((like * prior, c))
+    scored.sort(key=lambda x: -x[0])
+    top = scored[:FAULT_CANDIDATE_MAX]
+    total = sum(s for s, _ in top)
+    out = []
+    for s, c in top:
+        p = s / total if total > 0 else 0.0
+        if p < FAULT_MIN_PROB:
+            continue
+        c = dict(c)
+        c["prob"] = p
+        out.append(c)
+    tot = sum(c["prob"] for c in out)
+    if tot > 0:
+        for c in out:
+            c["prob"] /= tot
+    return out
+
+
+def _weighted_strike(cands):
+    """候选概率加权走向（圆周平均）。"""
+    sx = sum(c["prob"] * math.sin(math.radians(c["strike"])) for c in cands)
+    sy = sum(c["prob"] * math.cos(math.radians(c["strike"])) for c in cands)
+    return (math.degrees(math.atan2(sx, sy)) % 360.0) if cands else None
 
 
 def _source_weight(mag):
@@ -376,6 +673,94 @@ def _dist_to_segment_vec(lats, lngs, eq_lat, eq_lng, length_km, strike):
     cx = ax + t * dx
     cy = ay + t * dy
     return np.hypot(px - cx, py - cy)
+
+
+def _radial_rup_km(lat, lng, eq_lat, eq_lng, dist, envelope, strike0=None):
+    """无断层命中时的兜底 R_rup：
+    - 有方位先验 strike0：在 strike0±AZIMUTH_SIGMA_DEG 内采样 AZIMUTH_SAMPLES 个方位，
+      取点到各候选破裂线段的最短距离（方位不确定度椭圆，降低纯径向的过度保守）；
+    - 无方位先验：退化为最保守的纯径向 max(0, R - envelope/2)。"""
+    if strike0 is None:
+        return max(0.0, dist - envelope / 2.0)
+    n = max(3, AZIMUTH_SAMPLES)
+    half = (n - 1) / 2.0
+    best = float("inf")
+    for i in range(n):
+        az = (strike0 + AZIMUTH_SIGMA_DEG * (i - half) / half) % 360.0
+        best = min(best, dist_to_segment_km(lat, lng, eq_lat, eq_lng, envelope, az))
+    return best
+
+
+def _radial_rup_vec(lats, lngs, eq_lat, eq_lng, dist, envelope, strike0=None):
+    """向量化版径向兜底（网格批处理）。"""
+    if strike0 is None:
+        return np.maximum(0.0, dist - envelope / 2.0)
+    n = max(3, AZIMUTH_SAMPLES)
+    half = (n - 1) / 2.0
+    best = np.full(dist.shape, np.inf)
+    for i in range(n):
+        az = (strike0 + AZIMUTH_SIGMA_DEG * (i - half) / half) % 360.0
+        best = np.minimum(best, _dist_to_segment_vec(lats, lngs, eq_lat, eq_lng, envelope, az))
+    return best
+
+
+def _polyline_dist_vec(lats, lngs, pts, eq_lat, eq_lng):
+    """网格点到折线的最小距离（numpy 向量化，按线段展开）。"""
+    lat0, lng0 = eq_lat, eq_lng
+    kx = 111.32 * math.cos(math.radians(lat0))
+    px = (lngs - lng0) * kx
+    py = (lats - lat0) * 111.32
+    best = np.full(lats.shape, np.inf)
+    for i in range(len(pts) - 1):
+        (la1, ln1), (la2, ln2) = pts[i], pts[i + 1]
+        ax, ay = (ln1 - lng0) * kx, (la1 - lat0) * 111.32
+        bx, by = (ln2 - lng0) * kx, (la2 - lat0) * 111.32
+        dx, dy = bx - ax, by - ay
+        denom = dx * dx + dy * dy
+        if denom <= 0:
+            d = np.hypot(px - ax, py - ay)
+        else:
+            t = np.clip(((px - ax) * dx + (py - ay) * dy) / denom, 0.0, 1.0)
+            d = np.hypot(px - (ax + t * dx), py - (ay + t * dy))
+        best = np.minimum(best, d)
+    return best
+
+
+def _fault_rup_km(lat, lng, eq_lat, eq_lng, cands, envelope):
+    """概率加权 R_rup（soft-min，单点）：
+    每个候选取 min(到真实断层折线距离, 到震中包络线段距离)，
+    再按候选概率做 p-范数软化取小——接近物理意义的“最近破裂距离”，
+    同时保留多候选的平滑过渡（不硬取最近）。"""
+    p = max(1.0, FAULT_RUP_POWER)
+    total = 0.0
+    for c in cands:
+        r_env = dist_to_segment_km(lat, lng, eq_lat, eq_lng, envelope, c["strike"])
+        tr = c.get("trace")
+        r_trace = float("inf")
+        if tr:
+            r_trace, _st = _pt_to_polyline_km(lat, lng, tr, eq_lat, eq_lng)
+        r_i = min(r_env, r_trace)
+        if r_i <= 0.0:
+            return 0.0
+        total += c["prob"] * (r_i ** (-p))
+    return total ** (-1.0 / p) if total > 0 else 0.0
+
+
+def _fault_rup_vec(lats, lngs, eq_lat, eq_lng, cands, envelope):
+    """概率加权 R_rup（soft-min，网格向量化）。"""
+    p = max(1.0, FAULT_RUP_POWER)
+    total = np.zeros(lats.shape)
+    for c in cands:
+        r_env = _dist_to_segment_vec(lats, lngs, eq_lat, eq_lng, envelope, c["strike"])
+        tr = c.get("trace")
+        if tr:
+            r_trace = _polyline_dist_vec(lats, lngs, tr, eq_lat, eq_lng)
+        else:
+            r_trace = r_env
+        r_i = np.minimum(r_env, r_trace)
+        r_i = np.maximum(r_i, 1e-9)
+        total = total + c["prob"] * (r_i ** (-p))
+    return total ** (-1.0 / p)
 
 
 def attenuation_pga_pgv(zone, mag, epicentral_km, axis="long"):
@@ -635,7 +1020,7 @@ def jitter_accept(prev_mag, new_mag, reports, is_final=False):
 
 # ==================== 主入口 ====================
 def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
-                       zone=None, vs30=None, axis="long", mag_ms=None):
+                       zone=None, vs30=None, axis="long", mag_ms=None, event_time=None):
     """单点烈度评估。
 
     参数:
@@ -647,13 +1032,15 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
         vs30       : 手动指定 Vs30（None=查网格，网格缺失用默认值）
         axis       : "long"/"short"，默认长轴（俞言祥建议：震中距近似用长轴）
         mag_ms     : 可选面波震级（缺省用 mag）
+        event_time : 事件发生时间（epoch 秒），用于匹配 USGS 机制解（50km/10min/0.5级）
 
     震源模型（连续权重 + 破裂包络）：
       - M <= 6.0：纯点源，用震中距 R。
       - 6.0 < M < 7.5：smoothstep 权重 w(M) 混合 R_eff = w·R_rup + (1−w)·R。
       - M >= 7.5：完全线源，用 R_rup（点到破裂线段距离）。
-      破裂长度按包络因子放大（默认 2 倍，覆盖单向/双向最坏情况）；
-      优先用区域断层方向库走向，未命中走向时回退“径向线源”保守近似。
+      断层候选来自 GEM 全球活动断层（多候选概率加权，机制解命中时覆盖）；
+      包络系数 κ(M) 下限 2.0、M>=8.5 到 2.5（smoothstep 过渡）；
+      未命中断层时按区域断层走向做方位不确定度椭圆兜底，无先验则纯径向。
       深源修正（连续过渡）：60~100km 主修正区间，30~120km 为深源不确定度标记区间。
     """
     dist = calculate_distance(eq_lat, eq_lng, target_lat, target_lng)
@@ -675,25 +1062,36 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
 
     ml_res = _ml_residual(m, rhyp, vs30_used, float(depth))
 
-    # ---- 震源模型：连续权重(点源→线源) + 破裂包络 ----
+    # ---- 震源模型：连续权重(点源→线源) + GEM 多候选概率加权 + 破裂包络 ----
     source_model = "point"
     r_pt = dist                          # 点源项用震中距（GB18306 输入口径）
     r_line = dist
     rupture = 0.0
     envelope = 0.0
+    kappa = float(ENVELOPE_FACTOR)
     strike = None
     fault_name = None
+    fault_candidates = []
+    mechanism_used = None
     w = _source_weight(m)
     if w > 0.0:
-        rupture = rupture_length_km(m)
-        envelope = rupture * ENVELOPE_FACTOR   # 包络 = 最坏情况破裂长度（单向/双向并集等价于居中2L）
-        strike, fault_name = strike_for(eq_lat, eq_lng)
-        if strike is not None:
-            r_line = dist_to_segment_km(target_lat, target_lng, eq_lat, eq_lng, envelope, strike)
+        cands = candidates_for(eq_lat, eq_lng, time_epoch=event_time, mag=m)
+        fault_candidates = cands
+        top = cands[0] if cands else None
+        slip_type = top.get("slip_type") if top else None
+        rupture = rupture_length_km(m, slip_type=slip_type)
+        kappa = envelope_factor(m)
+        envelope = rupture * kappa   # 包络 = κ(M) 倍破裂长度（覆盖单向/双向最坏情况）
+        if cands:
+            strike = _weighted_strike(cands)
+            fault_name = top["name"]
+            mechanism_used = bool(top.get("is_override"))
+            r_line = _fault_rup_km(target_lat, target_lng, eq_lat, eq_lng, cands, envelope)
             source_model = "line"
         else:
-            r_line = max(0.0, dist - envelope / 2.0)
-            source_model = "line_radial"
+            strike0 = _nearest_fault_strike(eq_lat, eq_lng)
+            r_line = _radial_rup_km(target_lat, target_lng, eq_lat, eq_lng, dist, envelope, strike0)
+            source_model = "line_azimuth" if strike0 is not None else "line_radial"
     r_used = w * r_line + (1.0 - w) * r_pt
 
     # 深源修正（连续过渡，60~100km 主修正区间；30~120km 为不确定度标记）
@@ -710,7 +1108,8 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                        r_used=r_used, source_model=source_model, rupture=rupture,
                        envelope=envelope, strike=strike, fault_name=fault_name, deep_event=deep_event,
                        w=w, vs30_source=vs30_source, zone_blend=zone_blend, zone_neighbor=zone_neighbor,
-                       mag_val=m)
+                       mag_val=m, kappa=kappa, fault_candidates=fault_candidates,
+                       mechanism_used=mechanism_used)
 
     pga_rock, pgv_rock = attenuation_pga_pgv(zone_used, m, r_used, axis=axis)
     # 分区边界缓冲混合（对数域混合）
@@ -747,24 +1146,27 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                    r_used=r_used, source_model=source_model, rupture=rupture,
                    envelope=envelope, strike=strike, fault_name=fault_name, deep_event=deep_event,
                    w=w, vs30_source=vs30_source, zone_blend=zone_blend, zone_neighbor=zone_neighbor,
-                   mag_val=m)
+                   mag_val=m, kappa=kappa, fault_candidates=fault_candidates,
+                   mechanism_used=mechanism_used)
 
 
 def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
             intensity, ia, iv, pga, pgv, far_field=False, truncated=False,
             r_used=None, source_model="point", rupture=0.0, envelope=0.0,
             strike=None, fault_name=None, deep_event=False,
-            w=0.0, vs30_source="default_fallback", zone_blend=1.0, zone_neighbor=None, mag_val=0.0):
+            w=0.0, vs30_source="default_fallback", zone_blend=1.0, zone_neighbor=None, mag_val=0.0,
+            kappa=2.0, fault_candidates=None, mechanism_used=None):
     sigma = ZONE_SIGMA.get(zone_used, 0.6)
     no_feel = intensity < NO_FEEL_INTENSITY
     intensity = max(INTENSITY_FLOOR, min(12.0, intensity))
     r_final = r_used if r_used is not None else dist
-    chain = ("M=%.1f zone=%s%s vs30=%.0f(%s) src=%s w=%.2f R=%.1f Reff=%.1f "
-             "L=%.0f env=%.0f PGA=%.2f PGV=%.2f sig=%.2f deep=%d tr=%d -> I=%.2f±%.2f") % (
+    chain = ("M=%.1f zone=%s%s vs30=%.0f(%s) src=%s w=%.2f k=%.2f R=%.1f Reff=%.1f "
+             "L=%.0f env=%.0f PGA=%.2f PGV=%.2f sig=%.2f deep=%d tr=%d -> I=%.2f±%.2f%s") % (
         float(mag_val), zone_used, ("+" + zone_neighbor) if zone_neighbor else "",
-        vs30_used, vs30_source, source_model, w, dist, r_final,
+        vs30_used, vs30_source, source_model, w, kappa, dist, r_final,
         rupture, envelope, pga, pgv, sigma, 1 if deep_event else 0,
-        1 if truncated else 0, intensity, sigma)
+        1 if truncated else 0, intensity, sigma,
+        (" fault=" + fault_name) if fault_name else "")
     return {
         "intensity": round(intensity, 2),
         "ia": round(ia, 2),
@@ -784,8 +1186,16 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
         "weight_line": round(w, 3),
         "rupture_km": round(rupture, 1),
         "envelope_km": round(envelope, 1),
+        "envelope_factor": round(kappa, 3),
         "strike": strike,
         "fault_name": fault_name,
+        "fault_candidates": [
+            {"name": c.get("name"), "strike": round(c["strike"], 1),
+             "distance_km": round(c["distance_km"], 1), "prob": round(c["prob"], 3),
+             "slip_type": c.get("slip_type"), "is_override": bool(c.get("is_override"))}
+            for c in (fault_candidates or [])
+        ],
+        "mechanism_used": bool(mechanism_used),
         "deep_event": deep_event,
         "sigma": sigma,
         "intensity_range": [
@@ -847,19 +1257,22 @@ def _prune_radius(mag, eq_lat, eq_lng, depth):
     return lo
 
 
-def prune_bounds(mag, eq_lat, eq_lng, depth, pad_deg=0.3):
+def prune_bounds(mag, eq_lat, eq_lng, depth, pad_deg=0.3, event_time=None):
     """动态剪枝边界 (lat1, lng1, lat2, lng2)：
       - M<=6：以震中为圆心的方形（圆形剪枝）。
-      - M>6 且有走向：沿破裂包络线段两端膨胀的矩形框（避免汶川式 300km 极灾区被圆形误杀）。
-      - M>6 无走向：径向线源，仍用圆形但半径加半包络长。
+      - M>6 且有断层候选：沿概率加权破裂包络线段两端膨胀的矩形框（避免汶川式 300km 极灾区被圆形误杀）。
+      - M>6 无候选：方位椭圆/径向线源，仍用圆形但半径加半包络长。
     """
     rmax = _prune_radius(mag, eq_lat, eq_lng, depth)
     m = float(mag)
     reach = rmax + pad_deg * 111.32
     if _source_weight(m) > 0.0:
-        rupture = rupture_length_km(m)
-        envelope = rupture * ENVELOPE_FACTOR
-        strike, _ = strike_for(eq_lat, eq_lng)
+        cands = candidates_for(eq_lat, eq_lng, time_epoch=event_time, mag=m)
+        top = cands[0] if cands else None
+        slip_type = top.get("slip_type") if top else None
+        rupture = rupture_length_km(m, slip_type=slip_type)
+        envelope = rupture * envelope_factor(m)
+        strike = _weighted_strike(cands) if cands else None
         if strike is not None:
             a, b = _seg_endpoints(eq_lat, eq_lng, envelope / 2.0, strike)
             lats = [a[0], b[0]]
@@ -875,14 +1288,14 @@ def prune_bounds(mag, eq_lat, eq_lng, depth, pad_deg=0.3):
 
 # ==================== 网格化批量计算 ====================
 def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
-                   res_km=5.0, zone=None, vs30_grid=None):
+                   res_km=5.0, zone=None, vs30_grid=None, event_time=None):
     """网格化批量烈度（NumPy 向量化；numpy 缺失时回退纯 Python 循环）。
     返回 (numpy 2D 数组 [rows][cols], dict 元信息)。
     中心点纬度跨度固定为 res_km 对应的度数，经度按纬度缩放，保证网格近似等距。
     """
     if not _HAS_NUMPY:
         return _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
-                                  res_km, zone)
+                                  res_km, zone, event_time)
 
     lat_step = res_km / 111.0
     lng_step = res_km / (111.0 * math.cos(math.radians((lat1 + lat2) / 2.0))) if abs(lat1 + lat2) < 180 else res_km / 111.0
@@ -907,15 +1320,18 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
     src_model = "point"
     w = _source_weight(m)
     if w > 0.0:
-        rupture = rupture_length_km(m)
-        envelope = rupture * ENVELOPE_FACTOR
-        strike, fault_name = strike_for(eq_lat, eq_lng)
-        if strike is not None:
-            r_line = _dist_to_segment_vec(flat_lats, flat_lngs, eq_lat, eq_lng, envelope, strike)
+        cands = candidates_for(eq_lat, eq_lng, time_epoch=event_time, mag=m)
+        top = cands[0] if cands else None
+        slip_type = top.get("slip_type") if top else None
+        rupture = rupture_length_km(m, slip_type=slip_type)
+        envelope = rupture * envelope_factor(m)
+        if cands:
+            r_line = _fault_rup_vec(flat_lats, flat_lngs, eq_lat, eq_lng, cands, envelope)
             src_model = "line"
         else:
-            r_line = np.maximum(0.0, dist - envelope / 2.0)
-            src_model = "line_radial"
+            strike0 = _nearest_fault_strike(eq_lat, eq_lng)
+            r_line = _radial_rup_vec(flat_lats, flat_lngs, eq_lat, eq_lng, dist, envelope, strike0)
+            src_model = "line_azimuth" if strike0 is not None else "line_radial"
         r_used = w * r_line + (1.0 - w) * dist
     # 深源修正（连续过渡）
     if depth > DEEP_CORR_MIN:
@@ -972,7 +1388,7 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
         "res_km": res_km,
         "source_model": src_model,
         "prune_radius_km": round(rmax, 1),
-        "envelope_factor": ENVELOPE_FACTOR,
+        "envelope_factor": round(envelope_factor(m), 3),
     }
 
 
@@ -1077,7 +1493,7 @@ def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0,
     return np.clip(intensity, INTENSITY_FLOOR, 12.0)
 
 
-def _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2, res_km, zone):
+def _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2, res_km, zone, event_time=None):
     """numpy 缺失时的纯 Python 网格回退（功能一致，性能较慢）"""
     lat_step = res_km / 111.0
     lng_step = res_km / (111.0 * math.cos(math.radians((lat1 + lat2) / 2.0)))
@@ -1089,7 +1505,7 @@ def _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2, res_k
         row = []
         lng = lng1
         while lng <= lng2 + 1e-9:
-            r = estimate_intensity(mag, eq_lat, eq_lng, depth, lat, lng, zone=zone)
+            r = estimate_intensity(mag, eq_lat, eq_lng, depth, lat, lng, zone=zone, event_time=event_time)
             row.append(r["intensity"])
             lng += lng_step
         rows.append(row)
