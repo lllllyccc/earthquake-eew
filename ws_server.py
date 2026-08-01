@@ -107,7 +107,8 @@ def calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth, event_time=None):
 
 
 
-def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0, is_test=False, distance_km=0):
+def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0,
+                       is_test=False, distance_km=0, engine_detail=None):
     title = f"🚨地震预警({'测试' if is_test else loc_cfg['name']})"
     body = (f"【避险通知】{location}发生{mag}级地震！\n"
             f"预计{countdown}秒后影响 {loc_cfg['name'].split('(')[0]}\n"
@@ -132,11 +133,27 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         level, sound, call = "active", (sound_type if sound_type != "normal" else "electronic"), "0"
     url = f"{base_push_url}/{title}/{body}"
     panel_base = (loc_cfg.get("PANEL_URL") or "https://eew.example.com").rstrip("/")
+    kappa = 0.0
+    mech = 0
+    fault = ""
+    cands_json = ""
+    if engine_detail:
+        try:
+            kappa = float(engine_detail.get("envelope_factor") or 0)
+            mech = 1 if engine_detail.get("mechanism_used") else 0
+            fault = str(engine_detail.get("fault_name") or "")
+            cands_json = json.dumps([
+                {"n": c.get("name"), "s": c.get("strike"), "d": c.get("distance_km"), "p": c.get("prob")}
+                for c in (engine_detail.get("fault_candidates") or [])[:3]
+            ], ensure_ascii=False)
+        except Exception:
+            pass
     detail_qs = urlencode({
         'name': loc_cfg.get('name', ''),
         'loc': location, 'mag': mag, 'lat': lat, 'lng': lng,
         'depth': depth, 'intensity': intensity, 'cd': countdown,
         'dist': distance_km, 'ts': int(time.time()), 'test': 1 if is_test else 0,
+        'kappa': kappa, 'mech': mech, 'fault': fault, 'cands': cands_json,
     })
     detail_url = f"{panel_base}/event?{detail_qs}"
     params = {"level": level, "volume": "5", "group": "Earthquake", "sound": sound, "call": call, "url": detail_url}
@@ -365,7 +382,8 @@ def process_event(event_data, dedup_key=None):
         if triggered and _should_push(key, loc["name"]):
             logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²), 倒计时%ds",
                         loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"], countdown)
-            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth, distance_km=distance)
+            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth,
+                               distance_km=distance, engine_detail=ires)
         logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
 
     SharedState.update_status({"last_event": "{} M{}".format(eq_loc, mag)})

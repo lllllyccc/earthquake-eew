@@ -76,6 +76,8 @@ FAULT_CANDIDATE_MAX = int(os.environ.get("EEW_FAULT_CANDIDATE_MAX", "5"))      #
 FAULT_PROB_SIGMA_KM = float(os.environ.get("EEW_FAULT_PROB_SIGMA_KM", "40"))     # 距离似然 sigma（km）
 FAULT_MIN_PROB = float(os.environ.get("EEW_FAULT_MIN_PROB", "0.05"))          # 分配概率下限
 FAULT_RUP_POWER = float(os.environ.get("EEW_FAULT_RUP_POWER", "4"))          # 多候选 R_rup soft-min 融合幂指数
+SUBDUCTION_PRIOR_MAG = float(os.environ.get("EEW_SUBDUCTION_PRIOR_MAG", "7.0"))   # 俯冲带先验启用震级
+SUBDUCTION_PRIOR_BOOST = float(os.environ.get("EEW_SUBDUCTION_PRIOR_BOOST", "20.0"))  # 俯冲逆冲候选先验倍率
 KAPPA_MIN = float(os.environ.get("EEW_KAPPA_MIN", "2.0"))                        # 包络系数 κ 下限（用户确认 2.0）
 KAPPA_MAX = float(os.environ.get("EEW_KAPPA_MAX", "2.5"))                        # 特大地震包络系数上限
 KAPPA_M_MIN = float(os.environ.get("EEW_KAPPA_M_MIN", "6.5"))                    # κ(M) 过渡起始震级
@@ -110,6 +112,8 @@ _ENGINE_CFG = {
     "FAULT_PROB_SIGMA_KM": ("FAULT_PROB_SIGMA_KM", "EEW_FAULT_PROB_SIGMA_KM"),
     "FAULT_MIN_PROB": ("FAULT_MIN_PROB", "EEW_FAULT_MIN_PROB"),
     "FAULT_RUP_POWER": ("FAULT_RUP_POWER", "EEW_FAULT_RUP_POWER"),
+    "SUBDUCTION_PRIOR_MAG": ("SUBDUCTION_PRIOR_MAG", "EEW_SUBDUCTION_PRIOR_MAG"),
+    "SUBDUCTION_PRIOR_BOOST": ("SUBDUCTION_PRIOR_BOOST", "EEW_SUBDUCTION_PRIOR_BOOST"),
     "KAPPA_MIN": ("KAPPA_MIN", "EEW_KAPPA_MIN"),
     "KAPPA_MAX": ("KAPPA_MAX", "EEW_KAPPA_MAX"),
     "KAPPA_M_MIN": ("KAPPA_M_MIN", "EEW_KAPPA_M_MIN"),
@@ -321,6 +325,25 @@ GEM_FAULT_FILE = os.environ.get("EEW_GEM_FAULT_FILE", os.path.join(_BASE_DIR, "d
 GEM_LOCAL_FAULT_FILE = os.environ.get("EEW_GEM_LOCAL_FAULT_FILE", os.path.join(_BASE_DIR, "data", "faults_local.json"))
 
 
+def _gem_fault_paths():
+    """按文件名顺序加载 data/faults_gem*.json 多区域断层（中国、欧洲/土耳其等），
+    本地覆盖文件 faults_local.json 最后加载（可追加/覆盖）。"""
+    paths = []
+    try:
+        for fn in sorted(os.listdir(os.path.join(_BASE_DIR, "data"))):
+            if fn.startswith("faults_gem") and fn.endswith(".json"):
+                p = os.path.join(_BASE_DIR, "data", fn)
+                if p not in paths:
+                    paths.append(p)
+    except OSError:
+        pass
+    if GEM_FAULT_FILE not in paths and os.path.exists(GEM_FAULT_FILE):
+        paths.append(GEM_FAULT_FILE)
+    if GEM_LOCAL_FAULT_FILE not in paths and os.path.exists(GEM_LOCAL_FAULT_FILE):
+        paths.append(GEM_LOCAL_FAULT_FILE)
+    return paths
+
+
 def _parse_triplet(v):
     """解析 GEM 的 (值,最小值,最大值) 三元组字符串/数值，返回主值或 None。"""
     if v is None:
@@ -342,7 +365,7 @@ def _load_gem_faults():
     if _gem_faults is not None:
         return _gem_faults
     faults = []
-    for path in (GEM_LOCAL_FAULT_FILE, GEM_FAULT_FILE):
+    for path in _gem_fault_paths():
         if not os.path.exists(path):
             continue
         try:
@@ -364,9 +387,10 @@ def _load_gem_faults():
                     continue
                 lats = [p[0] for p in pts]
                 lngs = [p[1] for p in pts]
+                fid = str(it.get("id") or ("gem_%d" % (len(faults) + 1)))
                 faults.append({
-                    "id": str(it.get("id") or ("local:%d" % len(faults))),
-                    "name": str(it.get("name") or it.get("id") or "fault"),
+                    "id": fid,
+                    "name": str(it.get("name") or it.get("id") or fid),
                     "slip_type": str(it.get("slip_type") or ""),
                     "dip": _parse_triplet(it.get("dip")),
                     "rake": _parse_triplet(it.get("rake")),
@@ -534,6 +558,17 @@ def envelope_factor(mag):
     return KAPPA_MIN + (KAPPA_MAX - KAPPA_MIN) * s
 
 
+def _fault_search_radius(mag):
+    """候选断层搜索半径（km）：M>=7 时按破裂长度放宽（特大地震震中常距断层
+    迹线数十至上百公里，如俯冲带），上限 300km；小震用默认 FAULT_RADIUS_KM。"""
+    if mag is None:
+        return FAULT_RADIUS_KM
+    m = float(mag)
+    if m < 7.0:
+        return FAULT_RADIUS_KM
+    return max(FAULT_RADIUS_KM, min(300.0, rupture_length_km(m) * 0.5 + 60.0))
+
+
 def candidates_for(eq_lat, eq_lng, time_epoch=None, mag=None):
     """获取震中附近断层候选（GEM + USGS 机制解覆盖），按概率降序。
     机制解命中时直接以机制解为唯一候选（覆盖断层库走向）。
@@ -552,8 +587,9 @@ def candidates_for(eq_lat, eq_lng, time_epoch=None, mag=None):
             "is_override": True,
         }]
     cands = []
-    dlat = FAULT_RADIUS_KM / 111.32
-    dlng = FAULT_RADIUS_KM / (111.32 * math.cos(math.radians(eq_lat)))
+    r_km = _fault_search_radius(mag)
+    dlat = r_km / 111.32
+    dlng = r_km / (111.32 * math.cos(math.radians(eq_lat)))
     for f in _load_gem_faults():
         bmin_lat, bmax_lat, bmin_lng, bmax_lng = f["bbox"]
         if bmax_lat < eq_lat - dlat or bmin_lat > eq_lat + dlat:
@@ -561,7 +597,7 @@ def candidates_for(eq_lat, eq_lng, time_epoch=None, mag=None):
         if bmax_lng < eq_lng - dlng or bmin_lng > eq_lng + dlng:
             continue
         d, st = _pt_to_polyline_km(eq_lat, eq_lng, f["trace"], eq_lat, eq_lng)
-        if d <= FAULT_RADIUS_KM and st is not None:
+        if d <= r_km and st is not None:
             cands.append({
                 "fault_id": f["id"], "name": f["name"], "strike": st,
                 "dip": f.get("dip"), "rake": f.get("rake"),
@@ -578,6 +614,11 @@ def candidates_for(eq_lat, eq_lng, time_epoch=None, mag=None):
         sr = c.get("slip_rate")
         if sr is not None and sr > 0:
             prior = min(3.0, 1.0 + math.log10(1.0 + sr))
+        # 板块边界先验：M>=7 时俯冲逆冲（Subduction_Thrust）候选显著加权——
+        # 特大地震在俯冲带主要是巨型逆冲（Megathrust）破裂，而非附近小规模陆上断裂
+        if mag is not None and float(mag) >= SUBDUCTION_PRIOR_MAG and \
+                "subduction" in str(c.get("slip_type", "")).lower():
+            prior *= SUBDUCTION_PRIOR_BOOST
         scored.append((like * prior, c))
     scored.sort(key=lambda x: -x[0])
     top = scored[:FAULT_CANDIDATE_MAX]
@@ -598,10 +639,11 @@ def candidates_for(eq_lat, eq_lng, time_epoch=None, mag=None):
 
 
 def _weighted_strike(cands):
-    """候选概率加权走向（圆周平均）。"""
-    sx = sum(c["prob"] * math.sin(math.radians(c["strike"])) for c in cands)
-    sy = sum(c["prob"] * math.cos(math.radians(c["strike"])) for c in cands)
-    return (math.degrees(math.atan2(sx, sy)) % 360.0) if cands else None
+    """候选概率加权走向（轴向数据圆周平均，折半到 [0,180) 消除 ±180° 歧义：
+    走向 249° 与 69° 是同一线段，不应互相抵消）。"""
+    sx = sum(c["prob"] * math.sin(math.radians(2.0 * (c["strike"] % 180.0))) for c in cands)
+    sy = sum(c["prob"] * math.cos(math.radians(2.0 * (c["strike"] % 180.0))) for c in cands)
+    return (math.degrees(math.atan2(sx, sy)) / 2.0) % 180.0 if cands else None
 
 
 def _source_weight(mag):
@@ -1319,6 +1361,8 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
     r_used = dist
     src_model = "point"
     w = _source_weight(m)
+    cands = []
+    top = None
     if w > 0.0:
         cands = candidates_for(eq_lat, eq_lng, time_epoch=event_time, mag=m)
         top = cands[0] if cands else None
@@ -1389,6 +1433,14 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
         "source_model": src_model,
         "prune_radius_km": round(rmax, 1),
         "envelope_factor": round(envelope_factor(m), 3),
+        "fault_candidates": [
+            {"name": c.get("name"), "strike": round(c["strike"], 1),
+             "distance_km": round(c["distance_km"], 1), "prob": round(c["prob"], 3),
+             "slip_type": c.get("slip_type"), "is_override": bool(c.get("is_override"))}
+            for c in cands
+        ],
+        "fault_name": top["name"] if top else None,
+        "mechanism_used": bool(top.get("is_override")) if top else False,
     }
 
 

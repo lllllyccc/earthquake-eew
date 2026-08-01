@@ -136,7 +136,8 @@ def calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth, event_time=None):
     )
     return res["intensity"], res
 
-def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0, is_test=False, distance_km=0):
+def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0,
+                       is_test=False, distance_km=0, engine_detail=None):
     title = f"🚨地震预警({'测试' if is_test else loc_cfg['name']})"
     body = (f"【避险通知】{location}发生{mag}级地震！\n"
             f"预计{countdown}秒后影响 {loc_cfg['name'].split('(')[0]}\n"
@@ -175,11 +176,27 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
     
     url = f"{base_push_url}/{title}/{body}"
     panel_base = (loc_cfg.get("PANEL_URL") or "https://eew.example.com").rstrip("/")
+    kappa = 0.0
+    mech = 0
+    fault = ""
+    cands_json = ""
+    if engine_detail:
+        try:
+            kappa = float(engine_detail.get("envelope_factor") or 0)
+            mech = 1 if engine_detail.get("mechanism_used") else 0
+            fault = str(engine_detail.get("fault_name") or "")
+            cands_json = json.dumps([
+                {"n": c.get("name"), "s": c.get("strike"), "d": c.get("distance_km"), "p": c.get("prob")}
+                for c in (engine_detail.get("fault_candidates") or [])[:3]
+            ], ensure_ascii=False)
+        except Exception:
+            pass
     detail_qs = urlencode({
         'name': loc_cfg.get('name', ''),
         'loc': location, 'mag': mag, 'lat': lat, 'lng': lng,
         'depth': depth, 'intensity': intensity, 'cd': countdown,
         'dist': distance_km, 'ts': int(time.time()), 'test': 1 if is_test else 0,
+        'kappa': kappa, 'mech': mech, 'fault': fault, 'cands': cands_json,
     })
     detail_url = f"{panel_base}/event?{detail_qs}"
     params = {
@@ -269,7 +286,8 @@ def process_eew_data(raw_message):
             if triggered:
                 logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²), 倒计时%ds",
                             loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"], countdown)
-                trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth, distance_km=distance)
+                trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth,
+                                   distance_km=distance, engine_detail=ires)
             logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
         
         log_earthquake_event(event_data, event_results)
@@ -493,7 +511,8 @@ def backup_polling_thread():
                     if triggered:
                         logger.info("[备用源] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²)",
                                     loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"])
-                        trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, distance_km=distance)
+                        trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng,
+                                           distance_km=distance, engine_detail=ires)
                     logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
                 
                 backup_event = {
@@ -596,7 +615,8 @@ def p2pquake_websocket_thread():
                         if triggered:
                             logger.info("[P2P] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²)",
                                         loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"])
-                            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, distance_km=distance)
+                            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng,
+                                               distance_km=distance, engine_detail=ires)
                         logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
                     
                     p2p_event = {
@@ -760,14 +780,16 @@ def index():
         <div class="strategy-header">
             <div>
                 <div class="strategy-name">引擎参数</div>
-                <div class="strategy-meta">远场外推 {eng['FAR_FIELD_KM']:.0f}km · 无感PGA截断 {eng['PGA_FLOOR_CM_S2']:.2f} cm/s² · 剪枝烈度 {eng['PRUNE_INTENSITY']:.1f} · 分区缓冲 {eng['ZONE_BUFFER_KM']:.0f}km · 震级抖动(上修/下调) {eng['MAG_JUMP_TOLERANCE']:.1f}/{eng['MAG_DOWNGRADE_TOLERANCE']:.1f}</div>
+                <div class="strategy-meta">远场外推 {eng['FAR_FIELD_KM']:.0f}km · 无感PGA截断 {eng['PGA_FLOOR_CM_S2']:.2f} cm/s² · 剪枝烈度 {eng['PRUNE_INTENSITY']:.1f} · 分区缓冲 {eng['ZONE_BUFFER_KM']:.0f}km · 震级抖动(上修/下调) {eng['MAG_JUMP_TOLERANCE']:.1f}/{eng['MAG_DOWNGRADE_TOLERANCE']:.1f} · 断层搜索 {eng['FAULT_RADIUS_KM']:.0f}km · κ {eng['KAPPA_MIN']:.1f}~{eng['KAPPA_MAX']:.1f} · 机制解 {eng['MECH_MATCH_DIST_KM']:.0f}km/{eng['MECH_MATCH_TIME_S']:.0f}s/{eng['MECH_MATCH_MAG']:.1f}级</div>
             </div>
         </div>
         <div class="strategy-body open">
             <div style="font-size:13px;color:var(--text2);padding:12px 14px;">
                 调整方式：<code>engine_config.json</code> 或环境变量（环境变量优先）——
                 FAR_FIELD_KM / PGA_FLOOR_CM_S2 / PRUNE_INTENSITY / NO_FEEL_INTENSITY /
-                INTENSITY_FLOOR / ZONE_BUFFER_KM / MAG_JUMP_TOLERANCE / MAG_DOWNGRADE_TOLERANCE
+                INTENSITY_FLOOR / ZONE_BUFFER_KM / MAG_JUMP_TOLERANCE / MAG_DOWNGRADE_TOLERANCE /
+                FAULT_RADIUS_KM / FAULT_CANDIDATE_MAX / FAULT_PROB_SIGMA_KM / KAPPA_MIN / KAPPA_MAX /
+                AZIMUTH_SIGMA_DEG / MECH_MATCH_DIST_KM / MECH_MATCH_TIME_S / MECH_MATCH_MAG / SUBDUCTION_PRIOR_MAG
             </div>
         </div>
     </div>
@@ -1284,6 +1306,7 @@ EVENT_PAGE_HTML = """<!DOCTYPE html>
   .grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
   .item .k { font-size:12px; color:#8E8E93; margin-bottom:4px; }
   .item .v { font-size:17px; font-weight:600; }
+  .item .v.small { font-size:13px; font-weight:500; line-height:1.55; color:#FFD60A; }
   .foot { text-align:center; font-size:12px; color:#636366; margin-top:8px; line-height:1.6; }
 </style>
 </head>
@@ -1311,6 +1334,7 @@ EVENT_PAGE_HTML = """<!DOCTYPE html>
   if (d.test) { badge.textContent = '测试'; badge.className = 'badge'; }
   var items = [];
   function add(k, v) { items.push('<div class="item"><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'); }
+  function addSmall(k, v) { items.push('<div class="item"><div class="k">' + k + '</div><div class="v small">' + v + '</div></div>'); }
   add('震级', d.mag ? 'M' + d.mag.toFixed(1) : '—');
   add('预估烈度', d.intensity > 0 ? d.intensity.toFixed(1) + ' 级' : '—');
   add('距你距离', d.dist > 0 ? d.dist.toFixed(1) + ' km' : '—');
@@ -1319,6 +1343,17 @@ EVENT_PAGE_HTML = """<!DOCTYPE html>
   add('经度', d.lng ? d.lng.toFixed(4) : '—');
   add('预警时间', d.push);
   add('预计到达', d.arrive);
+  if (d.kappa > 0) add('包络系数 κ', d.kappa.toFixed(2));
+  if (d.mech) add('机制解', 'USGS 机制解已更新');
+  if (d.cands && d.cands.length) {
+    addSmall('断层候选', d.cands.map(function (c) {
+      return c.n + (c.s != null ? ' ' + c.s.toFixed(0) + '°' : '') +
+             (c.d != null ? ' · ' + c.d.toFixed(0) + 'km' : '') +
+             (c.p != null ? ' · ' + (c.p * 100).toFixed(0) + '%' : '');
+    }).join('<br>'));
+  } else if (d.fault) {
+    addSmall('断层候选', d.fault);
+  }
   document.getElementById('grid').innerHTML = items.join('');
   var target = (d.ts + d.cd) * 1000;
   var cdEl = document.getElementById('cd');
@@ -1344,11 +1379,18 @@ EVENT_PAGE_HTML = """<!DOCTYPE html>
 @app.get("/event", response_class=HTMLResponse)
 def event_detail(name: str = "", loc: str = "", mag: float = 0, lat: float = 0, lng: float = 0,
                  depth: float = 0, intensity: float = 0, cd: int = 0, dist: float = 0,
-                 ts: int = 0, test: int = 0):
+                 ts: int = 0, test: int = 0, kappa: float = 0, mech: int = 0,
+                 fault: str = "", cands: str = ""):
+    try:
+        cands_list = json.loads(cands) if cands else []
+    except Exception:
+        cands_list = []
     data = {
         "name": name, "loc": loc or "未知", "mag": mag, "lat": lat, "lng": lng,
         "depth": depth, "intensity": intensity, "cd": cd, "dist": dist, "ts": ts,
         "test": test,
+        "kappa": float(kappa or 0), "mech": int(mech or 0), "fault": fault or "",
+        "cands": cands_list,
         "push": datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else "—",
         "arrive": datetime.fromtimestamp(ts + cd).strftime("%H:%M:%S") if ts and cd else "—",
     }
