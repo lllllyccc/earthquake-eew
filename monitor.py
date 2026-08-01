@@ -190,7 +190,7 @@ def process_eew_data(raw_message):
         log_ws_event("INFO", f"收到数据: type={msg_type}")
     
     if msg_type == "eew":
-        api_source = event_data.get("api", "unknown")
+        api_source = event_data.get("api", msg_type)
         locations_list = load_config()
         
         eq_lat = float(event_data.get("Latitude", 0))
@@ -1125,7 +1125,7 @@ def log_earthquake_event(event_data, results):
         
         event = {
             "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "source": event_data.get("api", "unknown"),
+            "source": event_data.get("api") or event_data.get("type", "unknown"),
             "location": event_data.get("Location", "未知"),
             "magnitude": event_data.get("Mag", 0),
             "latitude": event_data.get("Latitude", 0),

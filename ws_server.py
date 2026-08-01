@@ -142,7 +142,7 @@ def log_earthquake_event(event_data, results, is_final=False):
                 events = json.load(f)
         event = {
             "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "source": event_data.get("api", "unknown"),
+            "source": event_data.get("api") or event_data.get("type", "unknown"),
             "location": event_data.get("HypoCenter", event_data.get("Hypocenter", event_data.get("Location", "未知"))),
             "magnitude": event_data.get("Magnitude", event_data.get("Magunitude", event_data.get("Mag", 0))),
             "latitude": event_data.get("Latitude", 0),
