@@ -10,6 +10,10 @@ from websocket import create_connection
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from intensity_engine import estimate_intensity as engine_estimate_intensity
+from intensity_engine import jitter_accept as engine_jitter_accept
+from intensity_engine import apply_config as engine_apply_config
+
+engine_apply_config()  # 读取 engine_config.json（环境变量优先）
 
 # ==== 配置 ====
 WS_URL = "wss://ws-api.wolfx.jp/all_eew"
@@ -181,6 +185,7 @@ def log_earthquake_event(event_data, results, is_final=False):
 processed_events = set()
 MAX_PROCESSED = 1000
 _trigger_log = {}   # event_key -> set(已推送策略名)，用于“后续报重算但不重复推送”
+_event_state = {}   # event_key -> {"mag": 当前采用震级, "reports": 报次}
 
 
 def _should_push(key, strategy_name):
@@ -251,6 +256,7 @@ def process_eqlist(event_data):
                     "rupture_km": ires["rupture_km"],
                     "triggered": False,  # 列表数据仅记录，不触发预警
                 })
+            logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
             log_earthquake_event(list_event, event_results)
             results_all.append(event_results)
         except Exception as e:
@@ -298,6 +304,25 @@ def process_event(event_data, dedup_key=None):
     if is_repeat:
         logger.info("EEW 后续报重算: %s (isFinal=%s)", key, is_final)
 
+    # 震级抖动控制：早期报/最终报/大跳变采用，小抖动抑制
+    if key:
+        st = _event_state.get(key)
+        if st is None:
+            st = {"mag": mag, "reports": 1}
+            _event_state[key] = st
+        else:
+            st["reports"] += 1
+            ok, reason = engine_jitter_accept(st["mag"], mag, st["reports"], is_final)
+            if ok:
+                if abs(mag - st["mag"]) >= 0.001:
+                    logger.info("震级更新采用: %.2f -> %.2f (%s)", st["mag"], mag, reason)
+                st["mag"] = mag
+            else:
+                logger.info("震级抖动抑制: %.2f -> %.2f 未采用 (%s)", st["mag"], mag, reason)
+                mag = st["mag"]
+        if len(_event_state) > 500:
+            _event_state.clear()
+
     if is_cancel:
         logger.info("EEW 取消报跳过: %s", eq_loc)
         return event_results
@@ -332,6 +357,7 @@ def process_event(event_data, dedup_key=None):
             logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²), 倒计时%ds",
                         loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"], countdown)
             trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth, distance_km=distance)
+        logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
 
     SharedState.update_status({"last_event": "{} M{}".format(eq_loc, mag)})
     log_earthquake_event(event_data, event_results, is_final=is_final)

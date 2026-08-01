@@ -10,6 +10,6 @@ config.json
 # 运行期日志不入库
 *.log
 
-# Vs30 build artifacts (built once on server, not committed)
-data/*.bin
+# Vs30 build artifacts (global model built once on server; borehole grid committed)
+data/vs30_china.bin
 data/*.sqlite

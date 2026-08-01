@@ -73,6 +73,37 @@ def main():
         failed += 1
         print("Vs30 网格冒烟: FAIL (%s)" % e)
 
+    # Vs30 分级回退与 vs30_source
+    v, src = ie.vs30_at_detailed(26.57, 101.71)
+    ok_vs = v > 0 and src in ("local_borehole", "global_model", "geomorphology_proxy", "default_fallback")
+    failed += 0 if ok_vs else 1
+    print("Vs30 分级回退: %.0f (%s) -> %s" % (v, src, "PASS" if ok_vs else "FAIL"))
+
+    # 深源连续过渡：59km 与 61km 之间不应突变
+    i59 = ie.estimate_intensity(7.0, 30.0, 130.0, 59, 31.0, 130.5, vs30=500)["intensity"]
+    i61 = ie.estimate_intensity(7.0, 30.0, 130.0, 61, 31.0, 130.5, vs30=500)["intensity"]
+    ok_d = abs(i61 - i59) < 0.5
+    failed += 0 if ok_d else 1
+    print("深源连续过渡: h59=%.2f h61=%.2f Δ=%.3f -> %s" % (i59, i61, i61 - i59, "PASS" if ok_d else "FAIL"))
+
+    # 震级抖动控制
+    checks = [
+        (ie.jitter_accept(5.0, 5.05, 5, False)[0], False, "小抖动抑制"),
+        (ie.jitter_accept(5.0, 5.30, 5, False)[0], True, "上修采用"),
+        (ie.jitter_accept(5.0, 4.60, 5, False)[0], True, "下调确认采用"),
+        (ie.jitter_accept(5.0, 5.10, 2, False)[0], True, "早期报采用"),
+        (ie.jitter_accept(5.0, 5.05, 5, True)[0], True, "最终报采用"),
+    ]
+    ok_j = all(got == exp for got, exp, _ in checks)
+    failed += 0 if ok_j else 1
+    print("震级抖动控制: %s (%s)" % ("PASS" if ok_j else "FAIL", "、".join(n for _, _, n in checks)))
+
+    # 计算链路日志字段
+    r = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.82, 104.46, vs30=600)
+    ok_c = "chain" in r and "vs30_source" in r and "zone_blend" in r
+    failed += 0 if ok_c else 1
+    print("链路日志字段: %s" % ("PASS" if ok_c else "FAIL"))
+
     print("\n%s" % ("全部通过" if failed == 0 else "存在 %d 项失败" % failed))
     sys.exit(1 if failed else 0)
 

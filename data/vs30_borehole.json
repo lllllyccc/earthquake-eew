@@ -1,0 +1,13 @@
+{
+  "min_lat": 18.0,
+  "min_lng": 73.0,
+  "res": 0.05,
+  "nrows": 720,
+  "ncols": 1240,
+  "unit": "m/s",
+  "source": "local_borehole",
+  "source_detail": "实测钻孔约束的中国大陆工程场地VS30网格数据(30弧秒)-2024版 (China_Mainland_VS30_NewSCK_30arcsec_Ver2024.dbf), 块均值降采样到 0.0500 deg",
+  "covered_cells": 387453,
+  "coverage_pct": 43.4,
+  "built_at": "2026-08-01 22:04:01"
+}

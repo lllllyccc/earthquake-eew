@@ -60,14 +60,63 @@ SATURATION_MAG = float(os.environ.get("EEW_SATURATION_MAG", "7.5"))      # 启�
 PRUNE_INTENSITY = float(os.environ.get("EEW_PRUNE_INTENSITY", "1.5"))    # 剪枝/无感阈值
 NO_FEEL_INTENSITY = float(os.environ.get("EEW_NO_FEEL_INTENSITY", "1.5"))# 低于此标记为“无感”
 INTENSITY_FLOOR = float(os.environ.get("EEW_INTENSITY_FLOOR", "0.0"))    # 烈度物理下限（不改策略阈值）
-DEEP_EVENT_KM = float(os.environ.get("EEW_DEEP_EVENT_KM", "70"))          # 深源修正阈值（浅源模型对深源高估）
+DEEP_MARK_MIN = float(os.environ.get("EEW_DEEP_MARK_MIN", "30"))          # 深源不确定度标记起点
+DEEP_MARK_MAX = float(os.environ.get("EEW_DEEP_MARK_MAX", "120"))         # 深源不确定度标记终点（超过视为确定深源）
+DEEP_CORR_MIN = float(os.environ.get("EEW_DEEP_CORR_MIN", "60"))          # 深源主修正区间起点
+DEEP_CORR_MAX = float(os.environ.get("EEW_DEEP_CORR_MAX", "100"))         # 深源主修正区间终点
 JMA_LARGE_MAG = float(os.environ.get("EEW_JMA_LARGE_MAG", "8.0"))         # JMA 大震 Mj→Mw 上修起点
 JMA_LARGE_OFFSET = float(os.environ.get("EEW_JMA_LARGE_OFFSET", "0.3"))   # JMA 大震上修量（经验近似）
+ZONE_BUFFER_KM = float(os.environ.get("EEW_ZONE_BUFFER_KM", "40"))        # 分区边界缓冲混合宽度
+MAG_JUMP_TOLERANCE = float(os.environ.get("EEW_MAG_JUMP_TOLERANCE", "0.2"))      # 震级上修采用阈值
+MAG_DOWNGRADE_TOLERANCE = float(os.environ.get("EEW_MAG_DOWNGRADE_TOLERANCE", "0.3"))  # 震级下调确认阈值
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 VS30_BIN = os.environ.get("EEW_VS30_FILE", os.path.join(_BASE_DIR, "data", "vs30_china.bin"))
 VS30_META = os.environ.get("EEW_VS30_META", os.path.join(_BASE_DIR, "data", "vs30_china.json"))
+VS30_BOREHOLE_BIN = os.environ.get("EEW_VS30_BOREHOLE_FILE", os.path.join(_BASE_DIR, "data", "vs30_borehole.bin"))
+VS30_BOREHOLE_META = os.environ.get("EEW_VS30_BOREHOLE_META", os.path.join(_BASE_DIR, "data", "vs30_borehole.json"))
 ML_MODEL = os.environ.get("EEW_ML_MODEL", os.path.join(_BASE_DIR, "models", "intensity_residual.onnx"))
+ENGINE_CONFIG_PATH = os.environ.get("EEW_ENGINE_CONFIG", os.path.join(_BASE_DIR, "engine_config.json"))
+
+
+# ==================== 引擎参数配置（engine_config.json，环境变量优先） ====================
+_ENGINE_CFG = {
+    "FAR_FIELD_KM": ("FAR_FIELD_KM", "EEW_FAR_FIELD_KM"),
+    "PGA_FLOOR_CM_S2": ("PGA_FLOOR_CM_S2", "EEW_PGA_FLOOR_CM_S2"),
+    "PRUNE_INTENSITY": ("PRUNE_INTENSITY", "EEW_PRUNE_INTENSITY"),
+    "NO_FEEL_INTENSITY": ("NO_FEEL_INTENSITY", "EEW_NO_FEEL_INTENSITY"),
+    "INTENSITY_FLOOR": ("INTENSITY_FLOOR", "EEW_INTENSITY_FLOOR"),
+    "ZONE_BUFFER_KM": ("ZONE_BUFFER_KM", "EEW_ZONE_BUFFER_KM"),
+    "MAG_JUMP_TOLERANCE": ("MAG_JUMP_TOLERANCE", "EEW_MAG_JUMP_TOLERANCE"),
+    "MAG_DOWNGRADE_TOLERANCE": ("MAG_DOWNGRADE_TOLERANCE", "EEW_MAG_DOWNGRADE_TOLERANCE"),
+}
+
+
+def apply_config(cfg=None):
+    """从 engine_config.json（或传入 dict）覆盖引擎可调参数；已设置的环境变量优先。"""
+    if cfg is None:
+        cfg = {}
+        if os.path.exists(ENGINE_CONFIG_PATH):
+            try:
+                with open(ENGINE_CONFIG_PATH, "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+            except Exception as e:
+                print("[intensity_engine] engine_config.json 加载失败: %s" % e)
+    if not isinstance(cfg, dict):
+        return
+    for key, (gname, env) in _ENGINE_CFG.items():
+        if env in os.environ:
+            continue
+        if key in cfg:
+            try:
+                globals()[gname] = float(cfg[key])
+            except (TypeError, ValueError):
+                print("[intensity_engine] 参数 %s 非法: %r" % (key, cfg[key]))
+
+
+def engine_params():
+    """当前生效参数快照（用于面板展示/日志）。"""
+    return {key: globals()[gname] for key, (gname, _env) in _ENGINE_CFG.items()}
 
 
 # ==================== 分区定义 ====================
@@ -349,37 +398,64 @@ def attenuation_pga_pgv(zone, mag, epicentral_km, axis="long"):
     return 10 ** lg_pga, 10 ** lg_pgv
 
 
-# ==================== Vs30 场地效应 ====================
-_vs30_cache = None  # (meta, array)
+# ==================== Vs30 场地效应（分级回退） ====================
+_vs30_cache = {}   # path -> (meta, array)
+_borehole_cache = {}
 
 
-def _load_vs30():
-    """加载预处理的 Vs30 网格（uint16, 0=无数据）。纯标准库读取，不依赖 numpy。"""
-    global _vs30_cache
-    if _vs30_cache is not None:
-        return _vs30_cache
-    if not (os.path.exists(VS30_BIN) and os.path.exists(VS30_META)):
+def _load_uint16_grid(bin_path, meta_path, cache):
+    """加载预处理 Vs30 网格（uint16 LE, 0=无数据）。纯标准库，不依赖 numpy。"""
+    if bin_path in cache:
+        return cache[bin_path]
+    if not (os.path.exists(bin_path) and os.path.exists(meta_path)):
         return (None, None)  # 不缓存失败结果，文件出现后下次调用可自动加载
     try:
-        with open(VS30_META, "r", encoding="utf-8") as f:
+        with open(meta_path, "r", encoding="utf-8") as f:
             meta = json.load(f)
         import array
-        with open(VS30_BIN, "rb") as f:
+        with open(bin_path, "rb") as f:
             arr = array.array("H")  # uint16 little-endian
             arr.frombytes(f.read())
         n = meta.get("nrows", 0) * meta.get("ncols", 0)
         if len(arr) != n:
             raise ValueError("vs30 网格尺寸与元数据不符")
-        _vs30_cache = (meta, arr)
+        cache[bin_path] = (meta, arr)
     except Exception as e:
         print("[intensity_engine] Vs30 加载失败，回退默认值 %s: %s" % (DEFAULT_VS30, e))
         return (None, None)
-    return _vs30_cache
+    return cache[bin_path]
 
 
-def vs30_at(lat, lng):
-    """查询指定经纬度的 Vs30（m/s）；无数据/越界返回 None。"""
-    meta, arr = _load_vs30()
+def _load_vs30():
+    """全球模型（USGS 地形代理）网格。"""
+    return _load_uint16_grid(VS30_BIN, VS30_META, _vs30_cache)
+
+
+def _load_borehole():
+    """实测钻孔约束网格（2024 版，优先层）。"""
+    return _load_uint16_grid(VS30_BOREHOLE_BIN, VS30_BOREHOLE_META, _borehole_cache)
+
+
+# 地貌分类回退（全球网格缺失时按地貌区给典型值，标注 geomorphology_proxy）
+_GEOMORPH_PROXY = [
+    # (名称, lat_min, lat_max, lng_min, lng_max, 典型Vs30 m/s)
+    ("四川盆地", 28.0, 33.5, 103.0, 107.0, 260.0),
+    ("华北平原", 34.0, 41.0, 113.0, 121.0, 300.0),
+    ("关中平原", 34.0, 35.5, 107.5, 110.5, 320.0),
+    ("云贵高原", 21.0, 27.5, 100.0, 106.0, 480.0),
+    ("黄土高原", 35.0, 40.0, 104.0, 113.0, 500.0),
+    ("青藏高原", 26.0, 36.0, 78.0, 102.0, 650.0),
+]
+
+
+def _geomorph_vs30(lat, lng):
+    for name, la1, la2, lo1, lo2, v in _GEOMORPH_PROXY:
+        if la1 <= lat <= la2 and lo1 <= lng <= lo2:
+            return float(v), name
+    return None, None
+
+
+def _grid_value(meta, arr, lat, lng):
     if meta is None or arr is None:
         return None
     col = int(round((lng - meta["min_lng"]) / meta["res"]))
@@ -388,6 +464,26 @@ def vs30_at(lat, lng):
         return None
     v = arr[row * meta["ncols"] + col]
     return float(v) if v > 0 else None
+
+
+def vs30_at_detailed(lat, lng):
+    """分级回退取 Vs30，返回 (vs30, source)：
+    local_borehole -> global_model -> geomorphology_proxy -> default_fallback"""
+    for loader, source in ((_load_borehole, "local_borehole"), (_load_vs30, "global_model")):
+        meta, arr = loader()
+        v = _grid_value(meta, arr, lat, lng)
+        if v is not None:
+            return v, source
+    v, _name = _geomorph_vs30(lat, lng)
+    if v is not None:
+        return v, "geomorphology_proxy"
+    return DEFAULT_VS30, "default_fallback"
+
+
+def vs30_at(lat, lng):
+    """兼容旧接口：仅返回 Vs30 数值（分级回退）。"""
+    v, _src = vs30_at_detailed(lat, lng)
+    return v
 
 
 def site_factor(vs30):
@@ -447,6 +543,96 @@ def _ml_residual(mag, rhyp_km, vs30, depth_km):
     return float(np.asarray(out).ravel()[0])
 
 
+# ==================== 分区边界缓冲混合 ====================
+_ZONE_CODES = {ZONE_EAST: 0, ZONE_MODERATE: 1, ZONE_XINJIANG: 2, ZONE_QINGZANG: 3}
+_CODE_ZONES = {v: k for k, v in _ZONE_CODES.items()}
+_zone_blend_cache = None
+
+
+def _build_zone_blend():
+    """构建 0.1° 分区 + 边界距离 + 邻区网格（lazy，一次性）。
+    返回 (zone_code, dist_km, neighbor_code, lats, lngs) 或 None（无 numpy）。"""
+    global _zone_blend_cache
+    if _zone_blend_cache is not None:
+        return _zone_blend_cache
+    if not _HAS_NUMPY:
+        return None
+    res = 0.1
+    lat1, lat2, lng1, lng2 = 18.0, 54.0, 73.0, 135.0
+    lats = np.arange(lat1, lat2, res) + res / 2.0
+    lngs = np.arange(lng1, lng2, res) + res / 2.0
+    LATS, LNGS = np.meshgrid(lats, lngs, indexing="ij")
+    codes = np.full(LATS.shape, _ZONE_CODES[ZONE_MODERATE], dtype=np.int8)
+    for name, polys in _zone_polys_list():
+        mask = np.zeros(LATS.shape, dtype=bool)
+        for poly in polys:
+            mask |= _pip_vectorized(LATS.ravel(), LNGS.ravel(), poly).reshape(LATS.shape)
+        codes[mask] = _ZONE_CODES[name]
+    cell_km = res * 111.0
+    K = int(math.ceil(ZONE_BUFFER_KM / cell_km)) + 1
+    dist = np.full(LATS.shape, np.inf, dtype=np.float32)
+    neigh = np.zeros(LATS.shape, dtype=np.int8)
+    for dy in range(-K, K + 1):
+        for dx in range(-K, K + 1):
+            d = math.hypot(dy * cell_km, dx * cell_km)
+            if d > ZONE_BUFFER_KM + cell_km * 1.5:
+                continue
+            sc = np.roll(np.roll(codes, -dy, axis=0), -dx, axis=1)
+            diff = sc != codes
+            better = diff & (d < dist)
+            dist[better] = d
+            neigh[better] = sc[better]
+    _zone_blend_cache = (codes, dist, neigh, lats, lngs)
+    return _zone_blend_cache
+
+
+def _zone_blend_params(lat, lng):
+    """返回 (zone_name, self_weight, neighbor_name)；无混合时 self_weight=1.0。"""
+    g = _build_zone_blend()
+    if g is None:
+        return zone_for(lat, lng), 1.0, None
+    codes, dist, neigh, lats, lngs = g
+    dlat = lats[1] - lats[0]
+    row = int(round((lat - lats[0]) / dlat))
+    col = int(round((lng - lngs[0]) / dlat))
+    if not (0 <= row < codes.shape[0] and 0 <= col < codes.shape[1]):
+        return zone_for(lat, lng), 1.0, None
+    z = codes[row, col]
+    d = float(dist[row, col])
+    n = int(neigh[row, col])
+    if d < ZONE_BUFFER_KM and n != z:
+        t = max(0.0, min(1.0, d / ZONE_BUFFER_KM))
+        w = 0.5 + 0.5 * (3.0 * t * t - 2.0 * t * t * t)
+        return _CODE_ZONES[int(z)], w, _CODE_ZONES[n]
+    return _CODE_ZONES[int(z)], 1.0, None
+
+
+def _smoothstep01(x):
+    """clamp 到 [0,1] 的 smoothstep"""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    return 3.0 * x * x - 2.0 * x * x * x
+
+
+def jitter_accept(prev_mag, new_mag, reports, is_final=False):
+    """震级更新抖动控制：
+    - 早期报（<=3 报）、最终报、上修 >= MAG_JUMP_TOLERANCE、下调 <= -MAG_DOWNGRADE_TOLERANCE 一律采用；
+    - 否则抑制（返回 False，保持旧震级），避免烈度来回跳变。
+    返回 (是否采用, 原因)。"""
+    dm = float(new_mag) - float(prev_mag)
+    if is_final:
+        return True, "final"
+    if reports <= 3:
+        return True, "early"
+    if dm >= MAG_JUMP_TOLERANCE:
+        return True, "upgrade"
+    if dm <= -MAG_DOWNGRADE_TOLERANCE:
+        return True, "downgrade"
+    return False, "jitter"
+
+
 # ==================== 主入口 ====================
 def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                        zone=None, vs30=None, axis="long", mag_ms=None):
@@ -468,14 +654,23 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
       - M >= 7.5：完全线源，用 R_rup（点到破裂线段距离）。
       破裂长度按包络因子放大（默认 2 倍，覆盖单向/双向最坏情况）；
       优先用区域断层方向库走向，未命中走向时回退“径向线源”保守近似。
-      深源（depth > 70km）修正：衰减距离改用震源距 R_hyp。
+      深源修正（连续过渡）：60~100km 主修正区间，30~120km 为深源不确定度标记区间。
     """
     dist = calculate_distance(eq_lat, eq_lng, target_lat, target_lng)
     rhyp = math.sqrt(dist ** 2 + depth ** 2)
     m = float(mag_ms if mag_ms is not None else mag)
 
-    zone_used = zone_for(target_lat, target_lng, override=zone)
-    vs30_used = float(vs30) if vs30 else (vs30_at(target_lat, target_lng) or DEFAULT_VS30)
+    # 分区（含边界缓冲混合）与 Vs30（分级回退）
+    if zone:
+        zone_used = zone_for(target_lat, target_lng, override=zone)
+        zone_blend, zone_neighbor = 1.0, None
+    else:
+        zone_used, zone_blend, zone_neighbor = _zone_blend_params(target_lat, target_lng)
+    if vs30:
+        vs30_used = float(vs30)
+        vs30_source = "user_override"
+    else:
+        vs30_used, vs30_source = vs30_at_detailed(target_lat, target_lng)
     amp = site_factor(vs30_used)
 
     ml_res = _ml_residual(m, rhyp, vs30_used, float(depth))
@@ -501,18 +696,30 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
             source_model = "line_radial"
     r_used = w * r_line + (1.0 - w) * r_pt
 
-    # 深源修正：深源事件衰减改用震源距（浅源标定模型对深源高估）
-    deep_event = depth > DEEP_EVENT_KM
-    if deep_event:
-        r_used = math.sqrt(r_used * r_used + depth * depth)
+    # 深源修正（连续过渡，60~100km 主修正区间；30~120km 为不确定度标记）
+    deep_event = depth >= DEEP_MARK_MIN
+    if depth > DEEP_CORR_MIN:
+        _s = _smoothstep01((depth - DEEP_CORR_MIN) / (DEEP_CORR_MAX - DEEP_CORR_MIN))
+        if _s > 0.0:
+            rhyp_att = math.sqrt(r_used * r_used + depth * depth)
+            r_used = r_used + _s * (rhyp_att - r_used)
 
     if r_used > MAX_R_KM:
         return _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
                        0.0, 0.0, 0.0, 0.0, 0.0, far_field=r_used > FAR_FIELD_KM, truncated=True,
                        r_used=r_used, source_model=source_model, rupture=rupture,
-                       envelope=envelope, strike=strike, fault_name=fault_name, deep_event=deep_event)
+                       envelope=envelope, strike=strike, fault_name=fault_name, deep_event=deep_event,
+                       w=w, vs30_source=vs30_source, zone_blend=zone_blend, zone_neighbor=zone_neighbor,
+                       mag_val=m)
 
     pga_rock, pgv_rock = attenuation_pga_pgv(zone_used, m, r_used, axis=axis)
+    # 分区边界缓冲混合（对数域混合）
+    if zone_blend < 1.0 and zone_neighbor:
+        pga_n, pgv_n = attenuation_pga_pgv(zone_neighbor, m, r_used, axis=axis)
+        lg = zone_blend * math.log10(pga_rock) + (1.0 - zone_blend) * math.log10(pga_n)
+        pga_rock = 10.0 ** lg
+        lg = zone_blend * math.log10(pgv_rock) + (1.0 - zone_blend) * math.log10(pgv_n)
+        pgv_rock = 10.0 ** lg
     # 高频介质吸收项 -D*Rhyp（默认关闭，D=0）
     if ABSORPTION_D:
         absorb = 10.0 ** (-ABSORPTION_D * rhyp)
@@ -538,16 +745,26 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
     return _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
                    intensity, ia, iv, pga, pgv, far_field=far_field, truncated=truncated,
                    r_used=r_used, source_model=source_model, rupture=rupture,
-                   envelope=envelope, strike=strike, fault_name=fault_name, deep_event=deep_event)
+                   envelope=envelope, strike=strike, fault_name=fault_name, deep_event=deep_event,
+                   w=w, vs30_source=vs30_source, zone_blend=zone_blend, zone_neighbor=zone_neighbor,
+                   mag_val=m)
 
 
 def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
             intensity, ia, iv, pga, pgv, far_field=False, truncated=False,
             r_used=None, source_model="point", rupture=0.0, envelope=0.0,
-            strike=None, fault_name=None, deep_event=False):
+            strike=None, fault_name=None, deep_event=False,
+            w=0.0, vs30_source="default_fallback", zone_blend=1.0, zone_neighbor=None, mag_val=0.0):
     sigma = ZONE_SIGMA.get(zone_used, 0.6)
     no_feel = intensity < NO_FEEL_INTENSITY
     intensity = max(INTENSITY_FLOOR, min(12.0, intensity))
+    r_final = r_used if r_used is not None else dist
+    chain = ("M=%.1f zone=%s%s vs30=%.0f(%s) src=%s w=%.2f R=%.1f Reff=%.1f "
+             "L=%.0f env=%.0f PGA=%.2f PGV=%.2f sig=%.2f deep=%d tr=%d -> I=%.2f±%.2f") % (
+        float(mag_val), zone_used, ("+" + zone_neighbor) if zone_neighbor else "",
+        vs30_used, vs30_source, source_model, w, dist, r_final,
+        rupture, envelope, pga, pgv, sigma, 1 if deep_event else 0,
+        1 if truncated else 0, intensity, sigma)
     return {
         "intensity": round(intensity, 2),
         "ia": round(ia, 2),
@@ -555,12 +772,16 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
         "pga_cm_s2": round(pga, 4),
         "pgv_cm_s": round(pgv, 4),
         "zone": zone_used,
+        "zone_blend": round(zone_blend, 3),
+        "zone_neighbor": zone_neighbor,
         "vs30": round(vs30_used, 1),
+        "vs30_source": vs30_source,
         "amp_factor": round(amp, 3),
         "dist_km": round(dist, 1),
         "rhyp_km": round(rhyp, 1),
-        "r_used_km": round(r_used if r_used is not None else dist, 1),
+        "r_used_km": round(r_final, 1),
         "source_model": source_model,
+        "weight_line": round(w, 3),
         "rupture_km": round(rupture, 1),
         "envelope_km": round(envelope, 1),
         "strike": strike,
@@ -575,6 +796,7 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
         "far_field": far_field,
         "truncated": truncated,
         "ml_residual": round(ml_res, 4),
+        "chain": chain,
     }
 
 
@@ -695,8 +917,11 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
             r_line = np.maximum(0.0, dist - envelope / 2.0)
             src_model = "line_radial"
         r_used = w * r_line + (1.0 - w) * dist
-    if depth > DEEP_EVENT_KM:
-        r_used = np.sqrt(r_used ** 2 + depth ** 2)
+    # 深源修正（连续过渡）
+    if depth > DEEP_CORR_MIN:
+        _s = _smoothstep01((depth - DEEP_CORR_MIN) / (DEEP_CORR_MAX - DEEP_CORR_MIN))
+        if _s > 0.0:
+            r_used = r_used + _s * (np.sqrt(r_used ** 2 + depth ** 2) - r_used)
     rmax = _prune_radius(m, eq_lat, eq_lng, float(depth))
     active = r_used <= rmax
 
@@ -708,6 +933,28 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
             mask |= _pip_vectorized(flat_lats, flat_lngs, poly)
         zone_idx[mask] = name
 
+    # 分区边界缓冲混合权重（0.1° 网格，lazy 构建）
+    blend_w = np.ones(dist.shape, dtype=np.float32)
+    blend_neigh = np.zeros(dist.shape, dtype=np.int8)
+    gb = _build_zone_blend()
+    if gb is not None:
+        bcodes, bdist, bneigh, blats, blngs = gb
+        _dlat = blats[1] - blats[0]
+        brows = np.rint((flat_lats - blats[0]) / _dlat).astype(np.int64)
+        bcols = np.rint((flat_lngs - blngs[0]) / _dlat).astype(np.int64)
+        bok = (brows >= 0) & (brows < bcodes.shape[0]) & (bcols >= 0) & (bcols < bcodes.shape[1])
+        bd = np.full(dist.shape, np.inf, dtype=np.float32)
+        bn = np.zeros(dist.shape, dtype=np.int8)
+        bc = np.full(dist.shape, -1, dtype=np.int8)
+        bd[bok] = bdist[brows[bok], bcols[bok]]
+        bn[bok] = bneigh[brows[bok], bcols[bok]]
+        bc[bok] = bcodes[brows[bok], bcols[bok]]
+        sel = bok & (bd < ZONE_BUFFER_KM) & (bn != bc)
+        if sel.any():
+            t = np.clip(bd[sel] / ZONE_BUFFER_KM, 0.0, 1.0)
+            blend_w[sel] = 0.5 + 0.5 * (3.0 * t * t - 2.0 * t * t * t)
+            blend_neigh[sel] = bn[sel]
+
     # Vs30（可传自定义网格，否则查全局网格；无 numpy 数据时用默认值）
     if vs30_grid is not None:
         vs = np.full(dist.shape, DEFAULT_VS30, dtype=np.float32)
@@ -715,7 +962,8 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
     else:
         vs = _vs30_batch_vectorized(flat_lats, flat_lngs)
 
-    intensity = _vectorized_pipeline(m, r_used, vs, zone_idx, depth=float(depth))
+    intensity = _vectorized_pipeline(m, r_used, vs, zone_idx, depth=float(depth),
+                                     blend_w=blend_w, blend_neigh=blend_neigh)
     intensity[~active] = 0.0
     intensity = intensity.reshape(LATS.shape)
     return intensity, {
@@ -752,19 +1000,41 @@ def _pip_vectorized(lats, lngs, poly):
 
 
 def _vs30_batch_vectorized(lats, lngs):
-    meta, arr = _load_vs30()
     out = np.full(lats.shape, DEFAULT_VS30, dtype=np.float32)
-    if meta is None or arr is None:
-        return out
-    cols = np.rint((lngs - meta["min_lng"]) / meta["res"]).astype(np.int64)
-    rows = np.rint((lats - meta["min_lat"]) / meta["res"]).astype(np.int64)
-    ok = (rows >= 0) & (rows < meta["nrows"]) & (cols >= 0) & (cols < meta["ncols"])
-    vals = np.frombuffer(arr, dtype="<u2")[rows[ok] * meta["ncols"] + cols[ok]]
-    out[ok] = np.where(vals > 0, vals, DEFAULT_VS30)
+    # 分级回退：钻孔优先，其次全球模型（缺失保留默认值）
+    for loader in (_load_borehole, _load_vs30):
+        meta, arr = loader()
+        if meta is None or arr is None:
+            continue
+        cols = np.rint((lngs - meta["min_lng"]) / meta["res"]).astype(np.int64)
+        rows = np.rint((lats - meta["min_lat"]) / meta["res"]).astype(np.int64)
+        ok = (rows >= 0) & (rows < meta["nrows"]) & (cols >= 0) & (cols < meta["ncols"])
+        if not ok.any():
+            continue
+        vals = np.frombuffer(arr, dtype="<u2")[rows[ok] * meta["ncols"] + cols[ok]]
+        out[ok] = np.where(vals > 0, vals, out[ok])
     return out
 
 
-def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0):
+def _atten_vec(zone, mag, r_used_km, mask):
+    """向量化 GB18306 衰减，返回该掩码子集上的 (pga, pgv)。"""
+    c_p = _COEF[zone]["PGA"]["long"]
+    c_v = _COEF[zone]["PGV"]["long"]
+    if mag <= 6.5:
+        a_p, b_p = c_p[_LOW], c_p[_LOW_B]
+        a_v, b_v = c_v[_LOW], c_v[_LOW_B]
+    else:
+        a_p, b_p = c_p[_HI], c_p[_HI_B]
+        a_v, b_v = c_v[_HI], c_v[_HI_B]
+    r_p = r_used_km[mask] + c_p[_D] * math.exp(c_p[_E] * mag)
+    r_v = r_used_km[mask] + c_v[_D] * math.exp(c_v[_E] * mag)
+    pga = 10.0 ** (a_p + b_p * mag + c_p[_C] * np.log10(r_p))
+    pgv = 10.0 ** (a_v + b_v * mag + c_v[_C] * np.log10(r_v))
+    return pga, pgv
+
+
+def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0,
+                         blend_w=None, blend_neigh=None):
     amp = _site_factor_vec(vs30s)
     pga = np.zeros(r_used_km.shape, dtype=np.float64)
     pgv = np.zeros(r_used_km.shape, dtype=np.float64)
@@ -772,18 +1042,17 @@ def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0):
         m = zone_idx == zn
         if not m.any():
             continue
-        c_p = _COEF[zn]["PGA"]["long"]
-        c_v = _COEF[zn]["PGV"]["long"]
-        if mag <= 6.5:
-            a_p, b_p = c_p[_LOW], c_p[_LOW_B]
-            a_v, b_v = c_v[_LOW], c_v[_LOW_B]
-        else:
-            a_p, b_p = c_p[_HI], c_p[_HI_B]
-            a_v, b_v = c_v[_HI], c_v[_HI_B]
-        r_p = r_used_km[m] + c_p[_D] * math.exp(c_p[_E] * mag)
-        r_v = r_used_km[m] + c_v[_D] * math.exp(c_v[_E] * mag)
-        pga[m] = 10 ** (a_p + b_p * mag + c_p[_C] * np.log10(r_p))
-        pgv[m] = 10 ** (a_v + b_v * mag + c_v[_C] * np.log10(r_v))
+        pga[m], pgv[m] = _atten_vec(zn, mag, r_used_km, m)
+    # 分区边界缓冲混合（对数域）
+    if blend_w is not None and blend_neigh is not None and (blend_w < 1.0).any():
+        for zn in np.unique(blend_neigh[blend_w < 1.0]):
+            m = (blend_neigh == zn) & (blend_w < 1.0)
+            if not m.any():
+                continue
+            pga_n, pgv_n = _atten_vec(_CODE_ZONES[int(zn)], mag, r_used_km, m)
+            wgt = blend_w[m]
+            pga[m] = 10.0 ** (wgt * np.log10(pga[m]) + (1.0 - wgt) * np.log10(pga_n))
+            pgv[m] = 10.0 ** (wgt * np.log10(pgv[m]) + (1.0 - wgt) * np.log10(pgv_n))
     # 高频介质吸收项 -D*Rhyp（默认关）
     if ABSORPTION_D:
         rhyp = np.sqrt(r_used_km ** 2 + depth ** 2)

@@ -22,7 +22,11 @@ from intensity_engine import (
     grid_intensity as engine_grid_intensity,
     prune_bounds as engine_prune_bounds,
     normalize_magnitude as engine_normalize_magnitude,
+    apply_config as engine_apply_config,
+    engine_params as engine_params,
 )
+
+engine_apply_config()  # 读取 engine_config.json（环境变量优先）
 
 logging.basicConfig(
     level=logging.INFO,
@@ -259,6 +263,7 @@ def process_eew_data(raw_message):
                 logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²), 倒计时%ds",
                             loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"], countdown)
                 trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth, distance_km=distance)
+            logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
         
         log_earthquake_event(event_data, event_results)
         ws_status["last_event"] = f"{eq_loc} M{mag}"
@@ -317,6 +322,7 @@ def process_eew_data(raw_message):
                         "rupture_km": ires["rupture_km"],
                         "triggered": False
                     })
+                    logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
                 
                 list_event = {
                     "type": "eew",
@@ -481,6 +487,7 @@ def backup_polling_thread():
                         logger.info("[备用源] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²)",
                                     loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"])
                         trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, distance_km=distance)
+                    logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
                 
                 backup_event = {
                     "type": "eew",
@@ -582,6 +589,7 @@ def p2pquake_websocket_thread():
                             logger.info("[P2P] 触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²)",
                                         loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"])
                             trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, distance_km=distance)
+                        logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
                     
                     p2p_event = {
                         "type": "eew",
@@ -727,6 +735,24 @@ def get_server_status():
 def index():
     cfgs = load_config()
     server_status = get_server_status()
+    eng = engine_params()
+    engine_html = f"""
+    <div class="strategy-card" style="margin-bottom:16px;">
+        <div class="strategy-header">
+            <div>
+                <div class="strategy-name">引擎参数</div>
+                <div class="strategy-meta">远场外推 {eng['FAR_FIELD_KM']:.0f}km · 无感PGA截断 {eng['PGA_FLOOR_CM_S2']:.2f} cm/s² · 剪枝烈度 {eng['PRUNE_INTENSITY']:.1f} · 分区缓冲 {eng['ZONE_BUFFER_KM']:.0f}km · 震级抖动(上修/下调) {eng['MAG_JUMP_TOLERANCE']:.1f}/{eng['MAG_DOWNGRADE_TOLERANCE']:.1f}</div>
+            </div>
+        </div>
+        <div class="strategy-body open">
+            <div style="font-size:13px;color:var(--text2);padding:12px 14px;">
+                调整方式：<code>engine_config.json</code> 或环境变量（环境变量优先）——
+                FAR_FIELD_KM / PGA_FLOOR_CM_S2 / PRUNE_INTENSITY / NO_FEEL_INTENSITY /
+                INTENSITY_FLOOR / ZONE_BUFFER_KM / MAG_JUMP_TOLERANCE / MAG_DOWNGRADE_TOLERANCE
+            </div>
+        </div>
+    </div>
+    """
     cards_html = ""
     for c in cfgs:
         push_url_val = c.get("PUSH_URL", "")
@@ -1084,6 +1110,7 @@ def index():
                     </div>
                 </div>
 
+                {engine_html}
                 {cards_html}
             </div>
         </div>
