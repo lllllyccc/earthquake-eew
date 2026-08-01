@@ -13,6 +13,7 @@ import intensity_engine as engine_module
 from intensity_engine import estimate_intensity as engine_estimate_intensity
 from intensity_engine import jitter_accept as engine_jitter_accept
 from intensity_engine import apply_config as engine_apply_config
+from intensity_engine import normalize_magnitude as engine_normalize_magnitude
 from usgs_mechanism import start_poller as start_usgs_mech_poller
 from usgs_mechanism import event_time_epoch
 
@@ -225,7 +226,7 @@ def process_eqlist(event_data):
             eq_lat = parse_magnitude(eq.get("latitude", 0))
             eq_lng = parse_magnitude(eq.get("longitude", 0))
             mag = parse_magnitude(eq.get("magnitude", 0))
-            mag, _mag_type = normalize_magnitude(mag, msg_type)
+            mag, _mag_type = engine_normalize_magnitude(mag, msg_type)
             eq_loc = eq.get("location") or eq.get("placeName") or "未知"
             depth = parse_depth(eq.get("depth", 0))
             event_time = event_time_epoch(eq)
@@ -289,7 +290,7 @@ def process_event(event_data, dedup_key=None):
     eq_lat = parse_magnitude(event_data.get("Latitude", 0))
     eq_lng = parse_magnitude(event_data.get("Longitude", 0))
     mag = parse_magnitude(event_data.get("Magnitude", event_data.get("Magunitude", event_data.get("Mag", 0))))
-    mag, _mag_type = normalize_magnitude(mag, api_source)
+    mag, _mag_type = engine_normalize_magnitude(mag, api_source)
     eq_loc = event_data.get("HypoCenter") or event_data.get("Hypocenter") or event_data.get("Location") or "未知"
     depth = parse_depth(event_data.get("Depth", 0))
     event_id = str(event_data.get("EventID") or event_data.get("ID") or event_data.get("id") or "")
