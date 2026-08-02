@@ -657,15 +657,19 @@ async function pageMap(view) {
   }).addTo(map);
   const pts = [];
   (d.devices || []).forEach(dev => {
-    pts.push([dev.lat, dev.lng]);
-    L.circleMarker([dev.lat, dev.lng], {
+    const lat = Number(dev.lat), lng = Number(dev.lng);
+    if (!isFinite(lat) || !isFinite(lng) || (!lat && !lng)) return;
+    pts.push([lat, lng]);
+    L.circleMarker([lat, lng], {
       radius: 7, color: '#fff', weight: 2, fillColor: '#37e39b', fillOpacity: 1
     }).addTo(map).bindPopup('<b>' + esc(dev.name) + '</b><br>烈度阈值 ' + dev.min_intensity + '–' + dev.max_intensity);
   });
   (d.earthquakes || []).forEach(ev => {
-    pts.push([ev.latitude, ev.longitude]);
+    const lat = Number(ev.lat), lng = Number(ev.lng);
+    if (!isFinite(lat) || !isFinite(lng) || (!lat && !lng)) return;
+    pts.push([lat, lng]);
     const big = ev.magnitude >= 7;
-    L.circleMarker([ev.latitude, ev.longitude], {
+    L.circleMarker([lat, lng], {
       radius: big ? 9 : 5, color: '#fff', weight: 1.5,
       fillColor: big ? '#ff4d4d' : '#ffb020', fillOpacity: 0.9
     }).addTo(map).bindPopup(
