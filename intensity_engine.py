@@ -64,6 +64,18 @@ SIGMA_SOURCE_MAP = {
 SIGMA_EXTRA_DEEP = float(os.environ.get("EEW_SIGMA_EXTRA_DEEP", "0.10"))   # 深源附加不确定度
 SIGMA_EXTRA_FAR = float(os.environ.get("EEW_SIGMA_EXTRA_FAR", "0.15"))     # 远场外推附加不确定度
 SIGMA_MAX = float(os.environ.get("EEW_SIGMA_MAX", "1.5"))                  # σ 合成上限
+SIGMA_M_EARLY = float(os.environ.get("EEW_SIGMA_M_EARLY", "0.35"))    # 第 1 报震级 σ
+SIGMA_M_MID = float(os.environ.get("EEW_SIGMA_M_MID", "0.25"))        # 第 2~3 报震级 σ
+SIGMA_M_LATE = float(os.environ.get("EEW_SIGMA_M_LATE", "0.15"))      # 第 4 报以后震级 σ
+SIGMA_M_FINAL = float(os.environ.get("EEW_SIGMA_M_FINAL", "0.10"))    # 最终报震级 σ
+R_SIGMA_DEEP_ADD = float(os.environ.get("EEW_R_SIGMA_DEEP_ADD", "10"))   # 深源定位 σ 附加
+R_SIGMA_FAR_ADD = float(os.environ.get("EEW_R_SIGMA_FAR_ADD", "5"))      # 远场定位 σ 附加
+R_SIGMA_EARLY_ADD = float(os.environ.get("EEW_R_SIGMA_EARLY_ADD", "5"))  # 早期报定位 σ 附加
+PGV_SITE_AMP = float(os.environ.get("EEW_PGV_SITE_AMP", "1"))        # 是否启用 PGV 独立场地放大
+FAULT_CANDIDATE_MAX_GRID = int(os.environ.get("EEW_FAULT_CANDIDATE_MAX_GRID", "5"))  # 网格候选上限
+SOURCE_MIX_CONSERVATIVE = float(os.environ.get("EEW_SOURCE_MIX_CONSERVATIVE", "0.4"))
+# 多候选地震动混合的保守权重：β·lgY_mix + (1−β)·lgY_worst。
+# β=1 纯概率期望；β=0.4 默认偏保守（40% 期望 + 60% 最坏候选），兼顾"宁过勿漏"。
 
 # ---- 震源几何 / 近场饱和 / 剪枝 ----
 WEIGHT_M_MIN = float(os.environ.get("EEW_WEIGHT_M_MIN", "6.0"))   # 点源→线源权重起始震级
@@ -144,6 +156,16 @@ _ENGINE_CFG = {
     "MECH_MATCH_DIST_KM": ("MECH_MATCH_DIST_KM", "EEW_MECH_MATCH_DIST_KM"),
     "MECH_MATCH_TIME_S": ("MECH_MATCH_TIME_S", "EEW_MECH_MATCH_TIME_S"),
     "MECH_MATCH_MAG": ("MECH_MATCH_MAG", "EEW_MECH_MATCH_MAG"),
+    "PGV_SITE_AMP": ("PGV_SITE_AMP", "EEW_PGV_SITE_AMP"),
+    "SIGMA_M_EARLY": ("SIGMA_M_EARLY", "EEW_SIGMA_M_EARLY"),
+    "SIGMA_M_MID": ("SIGMA_M_MID", "EEW_SIGMA_M_MID"),
+    "SIGMA_M_LATE": ("SIGMA_M_LATE", "EEW_SIGMA_M_LATE"),
+    "SIGMA_M_FINAL": ("SIGMA_M_FINAL", "EEW_SIGMA_M_FINAL"),
+    "R_SIGMA_DEEP_ADD": ("R_SIGMA_DEEP_ADD", "EEW_R_SIGMA_DEEP_ADD"),
+    "R_SIGMA_FAR_ADD": ("R_SIGMA_FAR_ADD", "EEW_R_SIGMA_FAR_ADD"),
+    "R_SIGMA_EARLY_ADD": ("R_SIGMA_EARLY_ADD", "EEW_R_SIGMA_EARLY_ADD"),
+    "FAULT_CANDIDATE_MAX_GRID": ("FAULT_CANDIDATE_MAX_GRID", "EEW_FAULT_CANDIDATE_MAX_GRID"),
+    "SOURCE_MIX_CONSERVATIVE": ("SOURCE_MIX_CONSERVATIVE", "EEW_SOURCE_MIX_CONSERVATIVE"),
 }
 
 
@@ -948,11 +970,37 @@ def site_factor(vs30):
     return 0.8 if vs30 >= 1500 else 2.5
 
 
+def site_factor_pgv(vs30):
+    """Vs30 -> PGV 独立场地放大系数（与 PGA 分离；软土 PGV 放大更强，方向性见
+    next-step0802 建议表，数值待实测标定；EEW_PGV_SITE_AMP=0 时退回与 PGA 相同）。
+    参考点: 1500->0.85, 760->1.00, 360->1.30, 180->1.80, 100->2.80"""
+    if not PGV_SITE_AMP:
+        return site_factor(vs30)
+    pts = [(1500, 0.85), (760, 1.00), (360, 1.30), (180, 1.80), (100, 2.80)]
+    vs = max(80.0, min(2000.0, float(vs30)))
+    for i in range(len(pts) - 1):
+        v_hi, f_hi = pts[i]
+        v_lo, f_lo = pts[i + 1]
+        if v_lo <= vs <= v_hi:
+            t = (math.log(v_hi) - math.log(vs)) / (math.log(v_hi) - math.log(v_lo))
+            return f_hi + t * (f_lo - f_hi)
+    return 0.85 if vs >= 1500 else 2.8
+
+
 def _site_factor_vec(vs30s):
     """向量化场地放大系数（与 site_factor 相同的 log 线性插值）"""
     vs = np.clip(np.asarray(vs30s, dtype=np.float64), 80.0, 2000.0)
     return np.interp(np.log(vs), np.log([100.0, 180.0, 360.0, 760.0, 1500.0]),
                      [2.5, 1.6, 1.2, 1.0, 0.8])
+
+
+def _site_factor_pgv_vec(vs30s):
+    """向量化 PGV 场地放大系数（与 site_factor_pgv 相同的 log 线性插值）"""
+    if not PGV_SITE_AMP:
+        return _site_factor_vec(vs30s)
+    vs = np.clip(np.asarray(vs30s, dtype=np.float64), 80.0, 2000.0)
+    return np.interp(np.log(vs), np.log([100.0, 180.0, 360.0, 760.0, 1500.0]),
+                     [2.8, 1.8, 1.3, 1.0, 0.85])
 
 
 # ==================== GB/T 17742-2020 仪器烈度 ====================
@@ -977,8 +1025,9 @@ def exceed_prob(intensity, sigma, threshold):
     return 0.5 * (1.0 - math.erf(z / math.sqrt(2.0)))
 
 
-def _quick_intensity(mag, r_km, zone, amp, axis="long", depth=0.0):
+def _quick_intensity(mag, r_km, zone, amp, axis="long", depth=0.0, amp_pgv=None):
     """不确定性偏导数用的轻量烈度重算（跳过边界混合/ML残差/截断，仅线性化用途）。"""
+    amp_pgv = amp if amp_pgv is None else amp_pgv
     pga_r, pgv_r = attenuation_pga_pgv(zone, float(mag), float(r_km), axis=axis)
     if ABSORPTION_D:
         rhyp = math.sqrt(r_km * r_km + depth * depth)
@@ -986,34 +1035,65 @@ def _quick_intensity(mag, r_km, zone, amp, axis="long", depth=0.0):
         pga_r *= absorb
         pgv_r *= absorb
     pga = pga_r * amp
-    pgv = pgv_r * amp
+    pgv = pgv_r * amp_pgv
     if float(mag) >= SATURATION_MAG:
         pga = min(pga, PGA_MAX_CM_S2)
     intensity, _, _ = gb17742_intensity(pga, pgv)
     return intensity
 
 
+def sigma_mag_used(report_no=None, is_final=False):
+    """按报次/最终报返回震级 σ：无报次信息时用速报默认 MAG_SIGMA。"""
+    if is_final:
+        return SIGMA_M_FINAL
+    if report_no is None:
+        return MAG_SIGMA
+    if report_no <= 1:
+        return SIGMA_M_EARLY
+    if report_no <= 3:
+        return SIGMA_M_MID
+    return SIGMA_M_LATE
+
+
+def sigma_r_km(r_km, depth=0.0, report_no=None):
+    """按场景返回震源距 σ_R（km）：深源/远场/早期报附加，钳位 [5, 40]。"""
+    sr = R_SIGMA_KM
+    if float(depth) >= 120.0:
+        sr += R_SIGMA_DEEP_ADD
+    if r_km > FAR_FIELD_KM:
+        sr += R_SIGMA_FAR_ADD
+    if report_no is not None and report_no <= 1:
+        sr += R_SIGMA_EARLY_ADD
+    return max(5.0, min(40.0, sr))
+
+
 def _sigma_total(mag, r_km, zone, vs30_source, source_model, deep_event, far_field,
-                 amp, axis="long", depth=0.0, sigma_att=None):
+                 amp, axis="long", depth=0.0, sigma_att=None, report_no=None,
+                 is_final=False, amp_pgv=None, sigma_source_cand=0.0):
     """多源不确定度 σ 合成（一阶误差传播）：
     σ_I² = σ_att² + (∂I/∂M·σM)² + (∂I/∂R·σR)² + σ_site² + σ_source² + σ_extra²
     返回 (σ_total, components_dict)。"""
     sigma_att = sigma_att if sigma_att is not None else ZONE_SIGMA.get(zone, 0.6)
     m = float(mag)
     d_m = 0.05
-    i_hi = _quick_intensity(m + d_m, r_km, zone, amp, axis, depth)
-    i_lo = _quick_intensity(m - d_m, r_km, zone, amp, axis, depth)
+    amp_pgv = amp if amp_pgv is None else amp_pgv
+    i_hi = _quick_intensity(m + d_m, r_km, zone, amp, axis, depth, amp_pgv=amp_pgv)
+    i_lo = _quick_intensity(m - d_m, r_km, zone, amp, axis, depth, amp_pgv=amp_pgv)
     d_idm = (i_hi - i_lo) / (2.0 * d_m)
     d_r = 5.0
-    i_rp = _quick_intensity(m, r_km + d_r, zone, amp, axis, depth)
-    i_rm = _quick_intensity(m, max(0.0, r_km - d_r), zone, amp, axis, depth)
+    i_rp = _quick_intensity(m, r_km + d_r, zone, amp, axis, depth, amp_pgv=amp_pgv)
+    i_rm = _quick_intensity(m, max(0.0, r_km - d_r), zone, amp, axis, depth, amp_pgv=amp_pgv)
     d_idr = (i_rp - i_rm) / (2.0 * d_r)
+    sig_m = sigma_mag_used(report_no, is_final)
+    sig_r = sigma_r_km(r_km, depth, report_no)
+    sig_model = SIGMA_SOURCE_MAP.get(source_model, 0.25)
+    sig_source = math.sqrt(sig_model * sig_model + float(sigma_source_cand) ** 2)
     comps = {
         "att": round(sigma_att, 3),
-        "mag": round(abs(d_idm) * MAG_SIGMA, 3),
-        "dist": round(abs(d_idr) * R_SIGMA_KM, 3),
+        "mag": round(abs(d_idm) * sig_m, 3),
+        "dist": round(abs(d_idr) * sig_r, 3),
         "site": round(SIGMA_SITE_MAP.get(vs30_source, 0.30), 3),
-        "source": round(SIGMA_SOURCE_MAP.get(source_model, 0.25), 3),
+        "source": round(sig_source, 3),
         "extra": round((SIGMA_EXTRA_DEEP if deep_event else 0.0) +
                        (SIGMA_EXTRA_FAR if far_field else 0.0), 3),
     }
@@ -1156,7 +1236,8 @@ def jitter_accept(prev_mag, new_mag, reports, is_final=False):
 
 # ==================== 主入口 ====================
 def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
-                       zone=None, vs30=None, axis="long", mag_ms=None, event_time=None):
+                       zone=None, vs30=None, axis="long", mag_ms=None, event_time=None,
+                       report_no=None, is_final=False):
     """单点烈度评估。
 
     参数:
@@ -1169,6 +1250,8 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
         axis       : "long"/"short"，默认长轴（俞言祥建议：震中距近似用长轴）
         mag_ms     : 可选面波震级（缺省用 mag）
         event_time : 事件发生时间（epoch 秒），用于匹配 USGS 机制解（50km/10min/0.5级）
+        report_no  : 可选报次（σ_M/σ_R 动态化；None=速报默认 0.2/15km）
+        is_final   : 是否最终报（σ_M 取最终报小值 0.10）
 
     震源模型（连续权重 + 破裂包络）：
       - M <= 6.0：纯点源，用震中距 R。
@@ -1210,6 +1293,11 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
     fault_candidates = []
     mechanism_used = None
     w = _source_weight(m)
+    amp_pgv = site_factor_pgv(vs30_used) if PGV_SITE_AMP else amp
+    cand_r_list = None      # 逐候选有效距离（含深源修正）
+    cand_probs = None
+    sigma_source_cand = 0.0
+    r_used = dist
     if w > 0.0:
         cands = candidates_for(eq_lat, eq_lng, time_epoch=event_time, mag=m)
         fault_candidates = cands
@@ -1222,27 +1310,46 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
             strike = _weighted_strike(cands)
             fault_name = top["name"]
             mechanism_used = bool(top.get("is_override"))
-            r_line = _fault_rup_km(target_lat, target_lng, eq_lat, eq_lng, cands, envelope)
             source_model = "line"
+            cand_probs = [c["prob"] for c in cands]
+            r_cands = []
+            for c in cands:
+                r_env = dist_to_segment_km(target_lat, target_lng, eq_lat, eq_lng,
+                                           envelope, c["strike"])
+                tr = c.get("trace")
+                if tr:
+                    r_trace, _st = _pt_to_polyline_km(target_lat, target_lng, tr,
+                                                      eq_lat, eq_lng)
+                else:
+                    r_trace = float("inf")
+                r_cands.append(min(r_env, r_trace))
+            cand_r_list = [w * ri + (1.0 - w) * r_pt for ri in r_cands]
         else:
             strike0 = _nearest_fault_strike(eq_lat, eq_lng)
             r_line = _radial_rup_km(target_lat, target_lng, eq_lat, eq_lng, dist, envelope, strike0)
             source_model = "line_azimuth" if strike0 is not None else "line_radial"
-    r_used = w * r_line + (1.0 - w) * r_pt
+            r_used = w * r_line + (1.0 - w) * r_pt
 
-    # 深源修正（连续过渡，60~100km 主修正区间；30~120km 为不确定度标记）
+    # 深源修正（连续过渡；逐候选修正，60~100km 主修正区间；30~120km 为不确定度标记）
     deep_event = depth >= DEEP_MARK_MIN
-    if depth > DEEP_CORR_MIN:
-        _s = _smoothstep01((depth - DEEP_CORR_MIN) / (DEEP_CORR_MAX - DEEP_CORR_MIN))
+    _s = _smoothstep01((depth - DEEP_CORR_MIN) / (DEEP_CORR_MAX - DEEP_CORR_MIN)) \
+        if depth > DEEP_CORR_MIN else 0.0
+    if cand_r_list is not None:
         if _s > 0.0:
-            rhyp_att = math.sqrt(r_used * r_used + depth * depth)
-            r_used = r_used + _s * (rhyp_att - r_used)
+            cand_r_list = [r + _s * (math.sqrt(r * r + depth * depth) - r)
+                           for r in cand_r_list]
+        r_used = sum(p * r for p, r in zip(cand_probs, cand_r_list))
+    elif _s > 0.0:
+        rhyp_att = math.sqrt(r_used * r_used + depth * depth)
+        r_used = r_used + _s * (rhyp_att - r_used)
 
     if r_used > MAX_R_KM:
         sigma, sigma_components = _sigma_total(m, r_used, zone_used, vs30_source, source_model,
                                                deep_event, True, amp, axis=axis,
                                                depth=float(depth),
-                                               sigma_att=ZONE_SIGMA.get(zone_used, 0.6))
+                                               sigma_att=ZONE_SIGMA.get(zone_used, 0.6),
+                                               report_no=report_no, is_final=is_final,
+                                               amp_pgv=amp_pgv, sigma_source_cand=sigma_source_cand)
         return _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
                        0.0, 0.0, 0.0, 0.0, 0.0, far_field=r_used > FAR_FIELD_KM, truncated=True,
                        r_used=r_used, source_model=source_model, rupture=rupture,
@@ -1250,24 +1357,71 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                        w=w, vs30_source=vs30_source, zone_blend=zone_blend, zone_neighbor=zone_neighbor,
                        mag_val=m, kappa=kappa, fault_candidates=fault_candidates,
                        mechanism_used=mechanism_used, sigma_total=sigma,
-                       sigma_components=sigma_components)
+                       sigma_components=sigma_components, amp_pgv=amp_pgv,
+                       sigma_source_candidates=sigma_source_cand,
+                       sigma_m=sigma_mag_used(report_no, is_final),
+                       sigma_r=sigma_r_km(r_used, float(depth), report_no))
 
-    pga_rock, pgv_rock = attenuation_pga_pgv(zone_used, m, r_used, axis=axis)
-    # 分区边界缓冲混合（对数域混合）
+    # ---- 逐候选地震动概率加权：lgY_mix = Σ p_i·lgY_i（候选数=1 时退化为线源） ----
+    if cand_r_list is not None:
+        lg_pga_self = 0.0
+        lg_pgv_self = 0.0
+        lg_pga_max = -1e9
+        lg_pgv_max = -1e9
+        i_mix_exp = 0.0
+        i_vals = []
+        for p_i, r_i in zip(cand_probs, cand_r_list):
+            pga_i, pgv_i = attenuation_pga_pgv(zone_used, m, r_i, axis=axis)
+            lgp = math.log10(max(pga_i, 1e-9))
+            lgv = math.log10(max(pgv_i, 1e-9))
+            lg_pga_self += p_i * lgp
+            lg_pgv_self += p_i * lgv
+            lg_pga_max = max(lg_pga_max, lgp)
+            lg_pgv_max = max(lg_pgv_max, lgv)
+            pga_i_s = pga_i * amp
+            pgv_i_s = pgv_i * amp_pgv
+            if m >= SATURATION_MAG:
+                pga_i_s = min(pga_i_s, PGA_MAX_CM_S2)
+            i_i, _, _ = gb17742_intensity(pga_i_s, pgv_i_s)
+            i_mix_exp += p_i * i_i
+            i_vals.append((p_i, i_i))
+        sigma_source_cand = math.sqrt(sum(p * (i - i_mix_exp) ** 2 for p, i in i_vals))
+        # 保守混合：β·期望值 + (1−β)·最坏候选（对数域），避免概率摊平削弱近场最不利情况
+        if SOURCE_MIX_CONSERVATIVE < 1.0:
+            lg_pga_self = (SOURCE_MIX_CONSERVATIVE * lg_pga_self
+                           + (1.0 - SOURCE_MIX_CONSERVATIVE) * lg_pga_max)
+            lg_pgv_self = (SOURCE_MIX_CONSERVATIVE * lg_pgv_self
+                           + (1.0 - SOURCE_MIX_CONSERVATIVE) * lg_pgv_max)
+        pga_rock = 10.0 ** lg_pga_self
+        pgv_rock = 10.0 ** lg_pgv_self
+    else:
+        pga_rock, pgv_rock = attenuation_pga_pgv(zone_used, m, r_used, axis=axis)
+        lg_pga_self = math.log10(max(pga_rock, 1e-9))
+        lg_pgv_self = math.log10(max(pgv_rock, 1e-9))
+    # 分区边界缓冲混合（对数域混合；候选场景按邻区逐候选重算再混合）
     if zone_blend < 1.0 and zone_neighbor:
-        pga_n, pgv_n = attenuation_pga_pgv(zone_neighbor, m, r_used, axis=axis)
-        lg = zone_blend * math.log10(pga_rock) + (1.0 - zone_blend) * math.log10(pga_n)
-        pga_rock = 10.0 ** lg
-        lg = zone_blend * math.log10(pgv_rock) + (1.0 - zone_blend) * math.log10(pgv_n)
-        pgv_rock = 10.0 ** lg
+        if cand_r_list is not None:
+            lg_pga_n = lg_pgv_n = 0.0
+            for p_i, r_i in zip(cand_probs, cand_r_list):
+                pga_n, pgv_n = attenuation_pga_pgv(zone_neighbor, m, r_i, axis=axis)
+                lg_pga_n += p_i * math.log10(max(pga_n, 1e-9))
+                lg_pgv_n += p_i * math.log10(max(pgv_n, 1e-9))
+        else:
+            pga_n, pgv_n = attenuation_pga_pgv(zone_neighbor, m, r_used, axis=axis)
+            lg_pga_n = math.log10(max(pga_n, 1e-9))
+            lg_pgv_n = math.log10(max(pgv_n, 1e-9))
+        lg_pga_self = zone_blend * lg_pga_self + (1.0 - zone_blend) * lg_pga_n
+        lg_pgv_self = zone_blend * lg_pgv_self + (1.0 - zone_blend) * lg_pgv_n
+        pga_rock = 10.0 ** lg_pga_self
+        pgv_rock = 10.0 ** lg_pgv_self
     # 高频介质吸收项 -D*Rhyp（默认关闭，D=0）
     if ABSORPTION_D:
         absorb = 10.0 ** (-ABSORPTION_D * rhyp)
         pga_rock *= absorb
         pgv_rock *= absorb
-    # 先验为基岩；场地放大作用于 PGA（速度按比例放大，简单处理）
+    # 场地放大：PGA/PGV 分别作用（PGV 独立放大系数，可配置关闭）
     pga = pga_rock * amp
-    pgv = pgv_rock * amp
+    pgv = pgv_rock * amp_pgv
     # 近场 PGA 物理饱和（M >= SATURATION_MAG 时 clamp 到 1.2g）
     if m >= SATURATION_MAG:
         pga = min(pga, PGA_MAX_CM_S2)
@@ -1285,7 +1439,9 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
     sigma, sigma_components = _sigma_total(m, r_used, zone_used, vs30_source, source_model,
                                            deep_event, far_field, amp, axis=axis,
                                            depth=float(depth),
-                                           sigma_att=ZONE_SIGMA.get(zone_used, 0.6))
+                                           sigma_att=ZONE_SIGMA.get(zone_used, 0.6),
+                                           report_no=report_no, is_final=is_final,
+                                           amp_pgv=amp_pgv, sigma_source_cand=sigma_source_cand)
     return _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
                    intensity, ia, iv, pga, pgv, far_field=far_field, truncated=truncated,
                    r_used=r_used, source_model=source_model, rupture=rupture,
@@ -1293,7 +1449,10 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                    w=w, vs30_source=vs30_source, zone_blend=zone_blend, zone_neighbor=zone_neighbor,
                    mag_val=m, kappa=kappa, fault_candidates=fault_candidates,
                    mechanism_used=mechanism_used, sigma_total=sigma,
-                   sigma_components=sigma_components)
+                   sigma_components=sigma_components, amp_pgv=amp_pgv,
+                   sigma_source_candidates=sigma_source_cand,
+                   sigma_m=sigma_mag_used(report_no, is_final),
+                   sigma_r=sigma_r_km(r_used, float(depth), report_no))
 
 
 def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
@@ -1302,7 +1461,8 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
             strike=None, fault_name=None, deep_event=False,
             w=0.0, vs30_source="default_fallback", zone_blend=1.0, zone_neighbor=None, mag_val=0.0,
             kappa=2.0, fault_candidates=None, mechanism_used=None,
-            sigma_total=None, sigma_components=None):
+            sigma_total=None, sigma_components=None, amp_pgv=None,
+            sigma_source_candidates=0.0, sigma_m=None, sigma_r=None):
     sigma = sigma_total if sigma_total is not None else ZONE_SIGMA.get(zone_used, 0.6)
     sigma_components = dict(sigma_components or {}) if sigma_components else {
         "att": round(ZONE_SIGMA.get(zone_used, 0.6), 3), "mag": 0.0, "dist": 0.0,
@@ -1338,11 +1498,14 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
     degraded = degraded or None
     chain = ("M=%.1f zone=%s%s vs30=%.0f(%s) src=%s w=%.2f k=%.2f R=%.1f Reff=%.1f "
              "L=%.0f env=%.0f PGA=%.2f PGV=%.2f sig=%.2f deep=%d tr=%d P3=%.2f P5=%.2f "
-             "ctrl=%s -> I=%.2f±%.2f%s%s") % (
+             "ctrl=%s sM=%.2f sR=%.0f -> I=%.2f±%.2f%s%s") % (
         float(mag_val), zone_used, ("+" + zone_neighbor) if zone_neighbor else "",
         vs30_used, vs30_source, source_model, w, kappa, dist, r_final,
         rupture, envelope, pga, pgv, sigma, 1 if deep_event else 0,
-        1 if truncated else 0, p_ge_3, p_ge_5, intensity_control, intensity, sigma,
+        1 if truncated else 0, p_ge_3, p_ge_5, intensity_control,
+        sigma_m if sigma_m is not None else MAG_SIGMA,
+        sigma_r if sigma_r is not None else R_SIGMA_KM,
+        intensity, sigma,
         (" fault=" + fault_name) if fault_name else "",
         (" deg=" + ",".join(degraded)) if degraded else "")
     return {
@@ -1357,6 +1520,8 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
         "vs30": round(vs30_used, 1),
         "vs30_source": vs30_source,
         "amp_factor": round(amp, 3),
+        "amp_pga": round(amp, 3),
+        "amp_pgv": round(amp_pgv, 3) if amp_pgv is not None else round(amp, 3),
         "dist_km": round(dist, 1),
         "rhyp_km": round(rhyp, 1),
         "r_used_km": round(r_final, 1),
@@ -1377,6 +1542,9 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
         "deep_event": deep_event,
         "sigma": sigma,
         "sigma_components": sigma_components,
+        "sigma_m": sigma_m if sigma_m is not None else MAG_SIGMA,
+        "sigma_r": sigma_r if sigma_r is not None else R_SIGMA_KM,
+        "sigma_source_candidates": round(sigma_source_candidates, 3),
         "intensity_control": intensity_control,
         "p_ge_3": round(p_ge_3, 3),
         "p_ge_4": round(p_ge_4, 3),
@@ -1507,25 +1675,41 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
     w = _source_weight(m)
     cands = []
     top = None
+    cand_r_list = []
+    cand_probs = []
+    _s_deep = _smoothstep01((depth - DEEP_CORR_MIN) / (DEEP_CORR_MAX - DEEP_CORR_MIN)) \
+        if depth > DEEP_CORR_MIN else 0.0
     if w > 0.0:
-        cands = candidates_for(eq_lat, eq_lng, time_epoch=event_time, mag=m)
+        cands = candidates_for(eq_lat, eq_lng, time_epoch=event_time, mag=m)[
+            :int(FAULT_CANDIDATE_MAX_GRID)]
         top = cands[0] if cands else None
         slip_type = top.get("slip_type") if top else None
         rupture = rupture_length_km(m, slip_type=slip_type)
         envelope = rupture * envelope_factor(m)
         if cands:
-            r_line = _fault_rup_vec(flat_lats, flat_lngs, eq_lat, eq_lng, cands, envelope)
+            tot = sum(c["prob"] for c in cands)
+            cand_probs = [c["prob"] / tot for c in cands]
+            for c in cands:
+                r_env = _dist_to_segment_vec(flat_lats, flat_lngs, eq_lat, eq_lng,
+                                             envelope, c["strike"])
+                tr = c.get("trace")
+                r_trace = _polyline_dist_vec(flat_lats, flat_lngs, tr, eq_lat, eq_lng) if tr else r_env
+                r_i = np.minimum(r_env, r_trace)
+                r_eff = w * r_i + (1.0 - w) * dist
+                if _s_deep > 0.0:
+                    r_eff = r_eff + _s_deep * (np.sqrt(r_eff ** 2 + depth ** 2) - r_eff)
+                cand_r_list.append(r_eff)
+            r_used = sum(p * r for p, r in zip(cand_probs, cand_r_list))
             src_model = "line"
         else:
             strike0 = _nearest_fault_strike(eq_lat, eq_lng)
             r_line = _radial_rup_vec(flat_lats, flat_lngs, eq_lat, eq_lng, dist, envelope, strike0)
             src_model = "line_azimuth" if strike0 is not None else "line_radial"
-        r_used = w * r_line + (1.0 - w) * dist
-    # 深源修正（连续过渡）
-    if depth > DEEP_CORR_MIN:
-        _s = _smoothstep01((depth - DEEP_CORR_MIN) / (DEEP_CORR_MAX - DEEP_CORR_MIN))
-        if _s > 0.0:
-            r_used = r_used + _s * (np.sqrt(r_used ** 2 + depth ** 2) - r_used)
+            r_used = w * r_line + (1.0 - w) * dist
+            if _s_deep > 0.0:
+                r_used = r_used + _s_deep * (np.sqrt(r_used ** 2 + depth ** 2) - r_used)
+    elif _s_deep > 0.0:
+        r_used = r_used + _s_deep * (np.sqrt(r_used ** 2 + depth ** 2) - r_used)
     rmax = _prune_radius(m, eq_lat, eq_lng, float(depth))
     active = r_used <= rmax
 
@@ -1566,8 +1750,52 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
     else:
         vs = _vs30_batch_vectorized(flat_lats, flat_lngs)
 
+    # 逐候选地震动混合（lgY_mix = Σ p_i·lgY_i）；无候选时走内部衰减路径
+    rock = None
+    if cand_r_list:
+        lg_pga = np.zeros(dist.shape, dtype=np.float64)
+        lg_pgv = np.zeros(dist.shape, dtype=np.float64)
+        lg_pga_max = np.full(dist.shape, -1e9, dtype=np.float64)
+        lg_pgv_max = np.full(dist.shape, -1e9, dtype=np.float64)
+        pga_i = np.zeros(dist.shape, dtype=np.float64)
+        pgv_i = np.zeros(dist.shape, dtype=np.float64)
+        for p_i, r_eff in zip(cand_probs, cand_r_list):
+            for zn in np.unique(zone_idx):
+                mz = zone_idx == zn
+                if not mz.any():
+                    continue
+                pga_i[mz], pgv_i[mz] = _atten_vec(zn, m, r_eff, mz)
+            lgp_i = np.log10(np.maximum(pga_i, 1e-9))
+            lgv_i = np.log10(np.maximum(pgv_i, 1e-9))
+            lg_pga += p_i * lgp_i
+            lg_pgv += p_i * lgv_i
+            lg_pga_max = np.maximum(lg_pga_max, lgp_i)
+            lg_pgv_max = np.maximum(lg_pgv_max, lgv_i)
+        if SOURCE_MIX_CONSERVATIVE < 1.0:
+            lg_pga = SOURCE_MIX_CONSERVATIVE * lg_pga + (1.0 - SOURCE_MIX_CONSERVATIVE) * lg_pga_max
+            lg_pgv = SOURCE_MIX_CONSERVATIVE * lg_pgv + (1.0 - SOURCE_MIX_CONSERVATIVE) * lg_pgv_max
+        pga_rock = 10.0 ** lg_pga
+        pgv_rock = 10.0 ** lg_pgv
+        if (blend_w < 1.0).any():
+            lg_pga_n = np.zeros(dist.shape, dtype=np.float64)
+            lg_pgv_n = np.zeros(dist.shape, dtype=np.float64)
+            pga_n = np.zeros(dist.shape, dtype=np.float64)
+            pgv_n = np.zeros(dist.shape, dtype=np.float64)
+            for p_i, r_eff in zip(cand_probs, cand_r_list):
+                for zn in np.unique(blend_neigh[blend_w < 1.0]):
+                    mz = (blend_neigh == zn) & (blend_w < 1.0)
+                    if not mz.any():
+                        continue
+                    pga_n[mz], pgv_n[mz] = _atten_vec(_CODE_ZONES[int(zn)], m, r_eff, mz)
+                lg_pga_n += p_i * np.log10(np.maximum(pga_n, 1e-9))
+                lg_pgv_n += p_i * np.log10(np.maximum(pgv_n, 1e-9))
+            pga_rock = 10.0 ** (blend_w * np.log10(np.maximum(pga_rock, 1e-9))
+                                + (1.0 - blend_w) * lg_pga_n)
+            pgv_rock = 10.0 ** (blend_w * np.log10(np.maximum(pgv_rock, 1e-9))
+                                + (1.0 - blend_w) * lg_pgv_n)
+        rock = (pga_rock, pgv_rock)
     intensity = _vectorized_pipeline(m, r_used, vs, zone_idx, depth=float(depth),
-                                     blend_w=blend_w, blend_neigh=blend_neigh)
+                                     blend_w=blend_w, blend_neigh=blend_neigh, rock=rock)
     intensity[~active] = 0.0
     intensity = intensity.reshape(LATS.shape)
     return intensity, {
@@ -1646,25 +1874,31 @@ def _atten_vec(zone, mag, r_used_km, mask):
 
 
 def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0,
-                         blend_w=None, blend_neigh=None):
+                         blend_w=None, blend_neigh=None, rock=None):
+    """网格最终管线：rock=None 时按 r_used 内部衰减+边界混合（无候选/旧路径）；
+    rock=(pga_rock, pgv_rock) 时由调用方传入逐候选混合后的 rock 地震动。"""
     amp = _site_factor_vec(vs30s)
+    amp_v = _site_factor_pgv_vec(vs30s)
     pga = np.zeros(r_used_km.shape, dtype=np.float64)
     pgv = np.zeros(r_used_km.shape, dtype=np.float64)
-    for zn in np.unique(zone_idx):
-        m = zone_idx == zn
-        if not m.any():
-            continue
-        pga[m], pgv[m] = _atten_vec(zn, mag, r_used_km, m)
-    # 分区边界缓冲混合（对数域）
-    if blend_w is not None and blend_neigh is not None and (blend_w < 1.0).any():
-        for zn in np.unique(blend_neigh[blend_w < 1.0]):
-            m = (blend_neigh == zn) & (blend_w < 1.0)
+    if rock is None:
+        for zn in np.unique(zone_idx):
+            m = zone_idx == zn
             if not m.any():
                 continue
-            pga_n, pgv_n = _atten_vec(_CODE_ZONES[int(zn)], mag, r_used_km, m)
-            wgt = blend_w[m]
-            pga[m] = 10.0 ** (wgt * np.log10(pga[m]) + (1.0 - wgt) * np.log10(pga_n))
-            pgv[m] = 10.0 ** (wgt * np.log10(pgv[m]) + (1.0 - wgt) * np.log10(pgv_n))
+            pga[m], pgv[m] = _atten_vec(zn, mag, r_used_km, m)
+        # 分区边界缓冲混合（对数域）
+        if blend_w is not None and blend_neigh is not None and (blend_w < 1.0).any():
+            for zn in np.unique(blend_neigh[blend_w < 1.0]):
+                m = (blend_neigh == zn) & (blend_w < 1.0)
+                if not m.any():
+                    continue
+                pga_n, pgv_n = _atten_vec(_CODE_ZONES[int(zn)], mag, r_used_km, m)
+                wgt = blend_w[m]
+                pga[m] = 10.0 ** (wgt * np.log10(pga[m]) + (1.0 - wgt) * np.log10(pga_n))
+                pgv[m] = 10.0 ** (wgt * np.log10(pgv[m]) + (1.0 - wgt) * np.log10(pgv_n))
+    else:
+        pga, pgv = rock
     # 高频介质吸收项 -D*Rhyp（默认关）
     if ABSORPTION_D:
         rhyp = np.sqrt(r_used_km ** 2 + depth ** 2)
@@ -1672,7 +1906,7 @@ def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0,
         pga *= absorb
         pgv *= absorb
     pga *= amp
-    pgv *= amp
+    pgv *= amp_v
     # 近场 PGA 物理饱和
     if mag >= SATURATION_MAG:
         pga = np.minimum(pga, PGA_MAX_CM_S2)

@@ -173,6 +173,44 @@ def main():
         r["sigma"], {k: comps[k] for k in ("att", "mag", "dist", "site", "source", "extra")},
         "PASS" if ok_sig else "FAIL"))
 
+    # 8b) PGV 独立场地放大（软土 PGV 放大 > PGA；可配置关闭）
+    ok_pgv_amp = abs(ie.site_factor_pgv(180) - 1.8) < 0.02 and \
+                 abs(ie.site_factor_pgv(1500) - 0.85) < 0.02 and \
+                 ie.site_factor_pgv(360) > ie.site_factor(360)
+    r = ie.estimate_intensity(7.8, 37.174, 37.032, 10, 36.219, 36.163,
+                              vs30=360, event_time=1675635455)
+    ok_amp_fields = abs(r["amp_pgv"] - 1.30) < 0.02 and abs(r["amp_pga"] - 1.20) < 0.02
+    failed += 0 if (ok_pgv_amp and ok_amp_fields) else 1
+    print("PGV独立场地放大: Fpgv(180)=%.2f Fpgv(360)=%.2f amp_pga=%.2f amp_pgv=%.2f -> %s" % (
+        ie.site_factor_pgv(180), ie.site_factor_pgv(360),
+        r["amp_pga"], r["amp_pgv"], "PASS" if (ok_pgv_amp and ok_amp_fields) else "FAIL"))
+
+    # 8c) GEM 多候选地震动加权 + σ_source 候选离散度
+    r = ie.estimate_intensity(7.8, 37.174, 37.032, 10, 36.219, 36.163,
+                              vs30=400, event_time=1675635455)
+    n_cand = len(r.get("fault_candidates") or [])
+    ok_cand = n_cand >= 2 and r["sigma_source_candidates"] > 0.0 and \
+              r["sigma_components"]["source"] >= 0.2 and r["source_model"] == "line"
+    failed += 0 if ok_cand else 1
+    print("候选地震动加权: 候选%d σsrc_cand=%.3f σsource=%.3f -> %s" % (
+        n_cand, r["sigma_source_candidates"], r["sigma_components"]["source"],
+        "PASS" if ok_cand else "FAIL"))
+
+    # 8d) σ_M/σ_R 动态化（报次越早越大；深源/远场附加）
+    kw = dict(mag=8.0, eq_lat=31.0, eq_lng=103.4, depth=14,
+              target_lat=31.82, target_lng=104.46, vs30=600, event_time=1210576081)
+    r_e1 = ie.estimate_intensity(report_no=1, **kw)
+    r_e4 = ie.estimate_intensity(report_no=4, **kw)
+    r_fn = ie.estimate_intensity(report_no=4, is_final=True, **kw)
+    ok_sm = abs(r_e1["sigma_m"] - 0.35) < 1e-9 and abs(r_e4["sigma_m"] - 0.15) < 1e-9 \
+            and abs(r_fn["sigma_m"] - 0.10) < 1e-9
+    r_dp = ie.estimate_intensity(7.3, 32.0, 140.0, 300, 34.0, 141.0, vs30=500, report_no=2)
+    ok_sr = r_dp["sigma_r"] >= 25.0  # 15 + 深源附加 10
+    failed += 0 if (ok_sm and ok_sr) else 1
+    print("σ动态化: σM(1报)=%.2f σM(4报)=%.2f σM(最终)=%.2f σR(深源)=%.0f -> %s" % (
+        r_e1["sigma_m"], r_e4["sigma_m"], r_fn["sigma_m"], r_dp["sigma_r"],
+        "PASS" if (ok_sm and ok_sr) else "FAIL"))
+
     # 9) 概率烈度输出
     p_ok = abs(ie.exceed_prob(6.0, 0.6, 6.0) - 0.5) < 0.02 and \
            abs(ie.exceed_prob(6.3, 0.6, 6.0) - 0.6915) < 0.02
