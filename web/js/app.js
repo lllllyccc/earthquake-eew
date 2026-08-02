@@ -396,6 +396,7 @@ function renderDetail(r) {
 }
 
 function labGrid(body) {
+  let gridMap = null;
   body.innerHTML = `
   <div class="lab-grid">
     <section class="card">
@@ -432,6 +433,7 @@ function labGrid(body) {
     });
   });
   $('#lg-run').addEventListener('click', async () => {
+    if (gridMap) { gridMap.remove(); gridMap = null; }
     const q = new URLSearchParams({
       mag: $('#lg-mag').value, lat: $('#lg-elat').value, lng: $('#lg-elng').value,
       depth: $('#lg-depth').value || '0', res_km: $('#lg-res').value || '15'
@@ -447,7 +449,7 @@ function labGrid(body) {
       const r = await api('/api/intensity_grid?' + q.toString());
       if (r.error) throw new Error(r.error);
       const dt = performance.now() - t0;
-      renderGridMap(r, dt);
+      gridMap = renderGridMap(r, dt);
     } catch (e) {
       box.innerHTML = '<div class="empty" style="color:var(--red)">网格计算失败：' + esc(e.message) + '</div>';
     }
@@ -480,25 +482,21 @@ function renderGridMap(r, dt) {
   L.circleMarker([r.epicenter.lat, r.epicenter.lng], {
     radius: 9, color: '#fff', weight: 2, fillColor: '#ff4d4d', fillOpacity: 1
   }).addTo(map).bindPopup('M' + fmt(r.magnitude) + ' 震中');
-  try {
-    const md = awaitP(api('/api/map_data'));
-    md.then(d => {
+  api('/api/map_data').then(d => {
       (d.devices || []).forEach(dev => {
         L.circleMarker([dev.lat, dev.lng], {
           radius: 6, color: '#fff', weight: 1.5, fillColor: '#37e39b', fillOpacity: 1
         }).addTo(map).bindPopup(esc(dev.name));
       });
     }).catch(() => {});
-  } catch (e) { /* 设备标记可选 */ }
   $('#lg-stats').innerHTML = `
     <span>网格点数 <b>${r.rows}×${r.cols}</b></span>
     <span>最高烈度 <b>${fmt(maxI)} 级</b></span>
     <span>烈度≥6 点 <b>${cnt6}</b></span>
     <span>分辨率 <b>${fmt(r.res_km, 0)} km</b></span>
     <span>耗时 <b>${fmt(dt, 0)} ms</b></span>`;
+  return map;
 }
-
-function awaitP(p) { return p; }
 
 function labCands(body) {
   body.innerHTML = `
