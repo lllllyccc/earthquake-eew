@@ -143,12 +143,18 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
     fault = ""
     cands_json = ""
     p6 = 0.0
+    p4 = 0.0
+    p5 = 0.0
+    ictrl = ""
     if engine_detail:
         try:
             kappa = float(engine_detail.get("envelope_factor") or 0)
             mech = 1 if engine_detail.get("mechanism_used") else 0
             fault = str(engine_detail.get("fault_name") or "")
             p6 = float(engine_detail.get("p_ge_6") or 0)
+            p4 = float(engine_detail.get("p_ge_4") or 0)
+            p5 = float(engine_detail.get("p_ge_5") or 0)
+            ictrl = str(engine_detail.get("intensity_control") or "")
             cands_json = json.dumps([
                 {"n": c.get("name"), "s": c.get("strike"), "d": c.get("distance_km"), "p": c.get("prob")}
                 for c in (engine_detail.get("fault_candidates") or [])[:3]
@@ -160,7 +166,8 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         'loc': location, 'mag': mag, 'lat': lat, 'lng': lng,
         'depth': depth, 'intensity': intensity, 'cd': countdown,
         'dist': distance_km, 'ts': int(time.time()), 'test': 1 if is_test else 0,
-        'kappa': kappa, 'mech': mech, 'fault': fault, 'cands': cands_json, 'p6': p6,
+        'kappa': kappa, 'mech': mech, 'fault': fault, 'cands': cands_json,
+        'p4': p4, 'p5': p5, 'p6': p6, 'ictrl': ictrl,
     })
     detail_url = f"{panel_base}/event?{detail_qs}"
     params = {"level": level, "volume": "5", "group": "Earthquake", "sound": sound, "call": call, "url": detail_url}

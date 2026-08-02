@@ -1313,6 +1313,21 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
     r_final = r_used if r_used is not None else dist
     p_ge_6 = exceed_prob(intensity, sigma, 6.0)
     p_ge_7 = exceed_prob(intensity, sigma, 7.0)
+    p_ge_3 = exceed_prob(intensity, sigma, 3.0)
+    p_ge_4 = exceed_prob(intensity, sigma, 4.0)
+    p_ge_5 = exceed_prob(intensity, sigma, 5.0)
+    # 烈度合成控制诊断：PGA/PGV 谁主导（|d|>2 标记不一致）
+    d_iv = ia - iv
+    if abs(d_iv) > 2.0:
+        intensity_control = "inconsistent"
+    elif d_iv > 1.0:
+        intensity_control = "PGA_control"
+    elif d_iv < -1.0:
+        intensity_control = "PGV_control"
+    elif abs(d_iv) <= 0.5:
+        intensity_control = "mixed"
+    else:
+        intensity_control = "weakly_mixed"
     degraded = []
     if vs30_source == "default_fallback":
         degraded.append("vs30_fallback")
@@ -1322,11 +1337,12 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
         degraded.append("source_azimuth")
     degraded = degraded or None
     chain = ("M=%.1f zone=%s%s vs30=%.0f(%s) src=%s w=%.2f k=%.2f R=%.1f Reff=%.1f "
-             "L=%.0f env=%.0f PGA=%.2f PGV=%.2f sig=%.2f deep=%d tr=%d P6=%.2f -> I=%.2f±%.2f%s%s") % (
+             "L=%.0f env=%.0f PGA=%.2f PGV=%.2f sig=%.2f deep=%d tr=%d P3=%.2f P5=%.2f "
+             "ctrl=%s -> I=%.2f±%.2f%s%s") % (
         float(mag_val), zone_used, ("+" + zone_neighbor) if zone_neighbor else "",
         vs30_used, vs30_source, source_model, w, kappa, dist, r_final,
         rupture, envelope, pga, pgv, sigma, 1 if deep_event else 0,
-        1 if truncated else 0, p_ge_6, intensity, sigma,
+        1 if truncated else 0, p_ge_3, p_ge_5, intensity_control, intensity, sigma,
         (" fault=" + fault_name) if fault_name else "",
         (" deg=" + ",".join(degraded)) if degraded else "")
     return {
@@ -1361,6 +1377,10 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
         "deep_event": deep_event,
         "sigma": sigma,
         "sigma_components": sigma_components,
+        "intensity_control": intensity_control,
+        "p_ge_3": round(p_ge_3, 3),
+        "p_ge_4": round(p_ge_4, 3),
+        "p_ge_5": round(p_ge_5, 3),
         "p_ge_6": round(p_ge_6, 3),
         "p_ge_7": round(p_ge_7, 3),
         "degraded": degraded,

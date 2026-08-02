@@ -182,6 +182,19 @@ def main():
     print("概率烈度: P(I=6,σ=.6,≥6)=%.3f 汶川P6=%.3f P7=%.3f -> %s" % (
         ie.exceed_prob(6.0, 0.6, 6.0), r["p_ge_6"], r["p_ge_7"], "PASS" if p_ok else "FAIL"))
 
+    # 9b) 远场有感概率 P(I>=3/4/5) 与烈度合成控制标志
+    # 显式传事件时间，避免命中前段测试注册的汶川机制解（60°）
+    r_far = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 26.57, 101.71, vs30=445,
+                                  event_time=1210576081)
+    p_chain = r_far["p_ge_3"] >= r_far["p_ge_4"] >= r_far["p_ge_5"] >= r_far["p_ge_6"] >= r_far["p_ge_7"]
+    ctrl_ok = r_far.get("intensity_control") in (
+        "PGA_control", "PGV_control", "mixed", "weakly_mixed", "inconsistent")
+    ok_far = p_chain and ctrl_ok and r_far["p_ge_5"] < 0.1 and r_far["p_ge_3"] > 0.5
+    failed += 0 if ok_far else 1
+    print("远场有感概率/控制标志: P3=%.2f P4=%.2f P5=%.2f ctrl=%s -> %s" % (
+        r_far["p_ge_3"], r_far["p_ge_4"], r_far["p_ge_5"],
+        r_far["intensity_control"], "PASS" if ok_far else "FAIL"))
+
     # 10) 降级标记：无断层+Vs30 缺失时应有 degraded 标记
     r = ie.estimate_intensity(7.3, 32.0, 140.0, 300, 34.0, 141.0)
     deg = r.get("degraded") or []
