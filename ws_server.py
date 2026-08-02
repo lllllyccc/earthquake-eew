@@ -17,6 +17,11 @@ from intensity_engine import normalize_magnitude as engine_normalize_magnitude
 from usgs_mechanism import start_poller as start_usgs_mech_poller
 from usgs_mechanism import event_time_epoch
 
+try:
+    from station_obs import append_prediction_snapshot as _append_prediction_snapshot
+except Exception:
+    _append_prediction_snapshot = None
+
 engine_apply_config()  # 读取 engine_config.json（环境变量优先）
 
 # ==== 配置 ====
@@ -390,6 +395,14 @@ def process_event(event_data, dedup_key=None):
 
     SharedState.update_status({"last_event": "{} M{}".format(eq_loc, mag)})
     log_earthquake_event(event_data, event_results, is_final=is_final)
+    # 实测台站对照库：记录本次事件预测快照（供后续与台站实测做延迟对比）
+    if _append_prediction_snapshot is not None:
+        try:
+            _append_prediction_snapshot(
+                key or event_id or ("eew:%.2f,%.2f" % (eq_lat, eq_lng)),
+                eq_lat, eq_lng, mag, depth, event_results, time_epoch=event_time)
+        except Exception as e:
+            logger.warning("预测快照记录失败: %s", e)
 
     return event_results
 

@@ -189,6 +189,44 @@ def main():
     failed += 0 if ok_deg else 1
     print("降级标记: degraded=%s -> %s" % (deg, "PASS" if ok_deg else "FAIL"))
 
+    # ---- 实测台站 PGA/PGV 对照库（station_obs） ----
+    try:
+        import station_obs as so
+        db = so.load_db()
+        ok_db = len(db.get("events", [])) >= 5 and len(db.get("records", [])) >= 10
+        failed += 0 if ok_db else 1
+        print("台站对照库: 事件%d 台站%d 记录%d -> %s" % (
+            len(db.get("events", [])), len(db.get("stations", [])),
+            len(db.get("records", [])), "PASS" if ok_db else "FAIL"))
+
+        rows = so.compare_event("wenchuan2008")
+        r0 = rows[0]
+        ok_cmp = len(rows) >= 2 and r0["pred"]["pga_cm_s2"] > 0 and \
+                 r0["residuals"].get("lg_pga") is not None
+        failed += 0 if ok_cmp else 1
+        print("台站对比(汶川): %d条 首条ΔlgPGA=%+.3f 预测I=%.2f -> %s" % (
+            len(rows), r0["residuals"]["lg_pga"], r0["pred"]["intensity"],
+            "PASS" if ok_cmp else "FAIL"))
+
+        st = so.residual_stats(rows, "intensity")
+        ok_stats = st["n"] >= 2 and st["rmse"] > 0
+        failed += 0 if ok_stats else 1
+        print("残差统计: ΔI bias=%+.3f rmse=%.3f n=%d -> %s" % (
+            st["bias"], st["rmse"], st["n"], "PASS" if ok_stats else "FAIL"))
+
+        # 预测快照追加（临时文件）
+        tmp_snap = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "_test_snap.jsonl")
+        so.append_prediction_snapshot("reg_test", 31.0, 103.4, 6.0, 10,
+                                      [{"strategy": "x", "local_intensity": 5.0}], path=tmp_snap)
+        ok_snap = os.path.exists(tmp_snap) and len(open(tmp_snap, encoding="utf-8").read().strip()) > 0
+        if os.path.exists(tmp_snap):
+            os.remove(tmp_snap)
+        failed += 0 if ok_snap else 1
+        print("预测快照追加: %s -> %s" % (tmp_snap, "PASS" if ok_snap else "FAIL"))
+    except Exception as e:
+        failed += 1
+        print("台站对照库冒烟: FAIL (%s)" % e)
+
     print("\n%s" % ("全部通过" if failed == 0 else "存在 %d 项失败" % failed))
     sys.exit(1 if failed else 0)
 

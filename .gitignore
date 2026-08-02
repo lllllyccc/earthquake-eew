@@ -13,3 +13,6 @@ config.json
 # Vs30 build artifacts (global model built once on server; borehole grid committed)
 data/vs30_china.bin
 data/*.sqlite
+
+# 实测台站对照库：实时事件预测快照（运行时追加，不入库）
+data/station_predictions.jsonl

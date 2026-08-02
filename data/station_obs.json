@@ -1,0 +1,320 @@
+{
+  "events": [
+    {
+      "id": "t2011",
+      "name": "东日本2011 M9.0 (日本海沟)",
+      "lat": 38.297,
+      "lng": 142.373,
+      "mag": 9.0,
+      "depth": 24.0,
+      "time_epoch": 1299865584.0,
+      "source": "USGS eventpage"
+    },
+    {
+      "id": "wenchuan2008",
+      "name": "汶川2008 M8.0 (龙门山)",
+      "lat": 31.0,
+      "lng": 103.4,
+      "mag": 8.0,
+      "depth": 14.0,
+      "time_epoch": 1210576081.0,
+      "source": "CENC/USGS"
+    },
+    {
+      "id": "changning2019",
+      "name": "长宁2019 M6.0 (四川)",
+      "lat": 28.34,
+      "lng": 104.91,
+      "mag": 6.0,
+      "depth": 16.0,
+      "time_epoch": 1560783343.0,
+      "source": "CENC"
+    },
+    {
+      "id": "nepal2015",
+      "name": "尼泊尔2015 M7.8 (喜马拉雅)",
+      "lat": 28.231,
+      "lng": 84.731,
+      "mag": 7.8,
+      "depth": 15.0,
+      "time_epoch": 1429935086.0,
+      "source": "USGS eventpage"
+    },
+    {
+      "id": "turkey2023a",
+      "name": "土耳其2023 M7.8 (EAF)",
+      "lat": 37.174,
+      "lng": 37.032,
+      "mag": 7.8,
+      "depth": 10.0,
+      "time_epoch": 1675635455.0,
+      "source": "USGS eventpage"
+    },
+    {
+      "id": "yangbi2021",
+      "name": "漾濞2021 M6.4 (云南)",
+      "lat": 25.67,
+      "lng": 99.87,
+      "mag": 6.4,
+      "depth": 10.0,
+      "time_epoch": 1621681837.0,
+      "source": "CENC"
+    }
+  ],
+  "stations": [
+    {
+      "id": "myg004",
+      "name": "K-NET MYG004 築館",
+      "lat": 38.75,
+      "lng": 141.02,
+      "vs30": null,
+      "network": "K-NET"
+    },
+    {
+      "id": "wolong",
+      "name": "卧龙台",
+      "lat": 31.0,
+      "lng": 103.4,
+      "vs30": null,
+      "network": "NSMNS China"
+    },
+    {
+      "id": "gxzx",
+      "name": "珙县中学台",
+      "lat": 28.44,
+      "lng": 104.71,
+      "vs30": null,
+      "network": "NSMNS China"
+    },
+    {
+      "id": "katnp",
+      "name": "KATNP 加德满都",
+      "lat": 27.7,
+      "lng": 85.32,
+      "vs30": null,
+      "network": "NSMP Nepal"
+    },
+    {
+      "id": "ct_sendai",
+      "name": "仙台",
+      "lat": 38.268,
+      "lng": 140.869,
+      "vs30": null,
+      "network": "macro"
+    },
+    {
+      "id": "ct_tokyo",
+      "name": "东京",
+      "lat": 35.676,
+      "lng": 139.65,
+      "vs30": null,
+      "network": "macro"
+    },
+    {
+      "id": "ct_ishinomaki",
+      "name": "石卷",
+      "lat": 38.434,
+      "lng": 141.303,
+      "vs30": null,
+      "network": "macro"
+    },
+    {
+      "id": "ct_beichuan",
+      "name": "北川",
+      "lat": 31.82,
+      "lng": 104.46,
+      "vs30": null,
+      "network": "macro"
+    },
+    {
+      "id": "ct_chengdu",
+      "name": "成都",
+      "lat": 30.57,
+      "lng": 104.07,
+      "vs30": null,
+      "network": "macro"
+    },
+    {
+      "id": "ct_kathmandu",
+      "name": "加德满都",
+      "lat": 27.717,
+      "lng": 85.324,
+      "vs30": null,
+      "network": "macro"
+    },
+    {
+      "id": "ct_pokhara",
+      "name": "博卡拉",
+      "lat": 28.209,
+      "lng": 83.986,
+      "vs30": null,
+      "network": "macro"
+    },
+    {
+      "id": "ct_gaziantep",
+      "name": "加济安泰普",
+      "lat": 37.066,
+      "lng": 37.383,
+      "vs30": null,
+      "network": "macro"
+    },
+    {
+      "id": "ct_antakya",
+      "name": "安塔基亚",
+      "lat": 36.219,
+      "lng": 36.163,
+      "vs30": null,
+      "network": "macro"
+    },
+    {
+      "id": "ct_yangbi",
+      "name": "漾濞县城",
+      "lat": 25.67,
+      "lng": 99.87,
+      "vs30": null,
+      "network": "macro"
+    }
+  ],
+  "records": [
+    {
+      "id": "t2011@myg004",
+      "event_id": "t2011",
+      "station_id": "myg004",
+      "pga_cm_s2": 2933.0,
+      "pgv_cm_s": null,
+      "intensity_obs": null,
+      "source_ref": "Aoi et al. 2012, Zisin 64(3)",
+      "confidence": "verified"
+    },
+    {
+      "id": "wenchuan2008@wolong",
+      "event_id": "wenchuan2008",
+      "station_id": "wolong",
+      "pga_cm_s2": 957.7,
+      "pgv_cm_s": 51.7,
+      "intensity_obs": null,
+      "source_ref": "中国地震局工程力学研究所 / USGS Publ. 70000193",
+      "confidence": "verified"
+    },
+    {
+      "id": "changning2019@gxzx",
+      "event_id": "changning2019",
+      "station_id": "gxzx",
+      "pga_cm_s2": 600.0,
+      "pgv_cm_s": 12.6,
+      "intensity_obs": null,
+      "source_ref": "中国地震局工程力学研究所",
+      "confidence": "verified"
+    },
+    {
+      "id": "nepal2015@katnp",
+      "event_id": "nepal2015",
+      "station_id": "katnp",
+      "pga_cm_s2": 225.5,
+      "pgv_cm_s": null,
+      "intensity_obs": null,
+      "source_ref": "地球物理学报 2017, doi:10.6038/cjg20170914",
+      "confidence": "verified"
+    },
+    {
+      "id": "t2011@ct_sendai",
+      "event_id": "t2011",
+      "station_id": "ct_sendai",
+      "pga_cm_s2": null,
+      "pgv_cm_s": null,
+      "intensity_obs": 6.6,
+      "source_ref": "USGS ShakeMap/文献宏观烈度",
+      "confidence": "macro"
+    },
+    {
+      "id": "t2011@ct_tokyo",
+      "event_id": "t2011",
+      "station_id": "ct_tokyo",
+      "pga_cm_s2": null,
+      "pgv_cm_s": null,
+      "intensity_obs": 5.4,
+      "source_ref": "USGS ShakeMap/文献宏观烈度",
+      "confidence": "macro"
+    },
+    {
+      "id": "t2011@ct_ishinomaki",
+      "event_id": "t2011",
+      "station_id": "ct_ishinomaki",
+      "pga_cm_s2": null,
+      "pgv_cm_s": null,
+      "intensity_obs": 7.0,
+      "source_ref": "USGS ShakeMap/文献宏观烈度",
+      "confidence": "macro"
+    },
+    {
+      "id": "wenchuan2008@ct_beichuan",
+      "event_id": "wenchuan2008",
+      "station_id": "ct_beichuan",
+      "pga_cm_s2": null,
+      "pgv_cm_s": null,
+      "intensity_obs": 11.0,
+      "source_ref": "USGS ShakeMap/文献宏观烈度",
+      "confidence": "macro"
+    },
+    {
+      "id": "wenchuan2008@ct_chengdu",
+      "event_id": "wenchuan2008",
+      "station_id": "ct_chengdu",
+      "pga_cm_s2": null,
+      "pgv_cm_s": null,
+      "intensity_obs": 7.0,
+      "source_ref": "USGS ShakeMap/文献宏观烈度",
+      "confidence": "macro"
+    },
+    {
+      "id": "nepal2015@ct_kathmandu",
+      "event_id": "nepal2015",
+      "station_id": "ct_kathmandu",
+      "pga_cm_s2": null,
+      "pgv_cm_s": null,
+      "intensity_obs": 8.5,
+      "source_ref": "USGS ShakeMap/文献宏观烈度",
+      "confidence": "macro"
+    },
+    {
+      "id": "nepal2015@ct_pokhara",
+      "event_id": "nepal2015",
+      "station_id": "ct_pokhara",
+      "pga_cm_s2": null,
+      "pgv_cm_s": null,
+      "intensity_obs": 5.5,
+      "source_ref": "USGS ShakeMap/文献宏观烈度",
+      "confidence": "macro"
+    },
+    {
+      "id": "turkey2023a@ct_gaziantep",
+      "event_id": "turkey2023a",
+      "station_id": "ct_gaziantep",
+      "pga_cm_s2": null,
+      "pgv_cm_s": null,
+      "intensity_obs": 8.8,
+      "source_ref": "USGS ShakeMap/文献宏观烈度",
+      "confidence": "macro"
+    },
+    {
+      "id": "turkey2023a@ct_antakya",
+      "event_id": "turkey2023a",
+      "station_id": "ct_antakya",
+      "pga_cm_s2": null,
+      "pgv_cm_s": null,
+      "intensity_obs": 9.5,
+      "source_ref": "USGS ShakeMap/文献宏观烈度",
+      "confidence": "macro"
+    },
+    {
+      "id": "yangbi2021@ct_yangbi",
+      "event_id": "yangbi2021",
+      "station_id": "ct_yangbi",
+      "pga_cm_s2": null,
+      "pgv_cm_s": null,
+      "intensity_obs": 8.4,
+      "source_ref": "USGS ShakeMap/文献宏观烈度",
+      "confidence": "macro"
+    }
+  ]
+}
