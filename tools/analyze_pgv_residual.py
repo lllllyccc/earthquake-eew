@@ -30,6 +30,7 @@ REGIONS = {
     "t2011": "日本", "nepal2015": "尼泊尔",
     "turkey2023a": "土耳其", "turkey2023b": "土耳其",
     "wenchuan2008": "中国", "changning2019": "中国", "yangbi2021": "中国",
+    "lushan2013": "中国", "maduo2021": "中国", "luding2022": "中国",
 }
 
 
@@ -203,7 +204,9 @@ def main():
             L.append("  - 区域 %s：ΔlgPGV bias %+.3f (n=%d)，区域差异显著，修正需分区。" % (
                 region, _bias_of(v), len(v)))
     L.append("  - 注意：R_eff 受线源包络影响（海沟迹线附近台站 r_used≈0 属几何假象），"
-             "近场高估段与震中距视图需结合解读；中国样本仅 2 条，尚不足以支持全局修正。")
+             "近场高估段与震中距视图需结合解读；中国 PGA 实测样本已扩充至 5 条"
+             "（芦山51BXD/玛多大武/汶川卧龙+清平/泸定T2471），"
+             "但含 PGV 的样本仍仅 2 条，尚不足以标定 CN 区域 PGV 修正量。")
     L.append("- 建议修正形态：δ_PGV(R_eff, region) 分段查表或独立 PGV 残差模型"
              "（δ_event+δ_path+δ_site），接入 _ml_residual 钩子；")
     L.append("  近场段（R_eff<60km）在排除几何假象前不做上调。")

@@ -69,6 +69,36 @@
       "depth": 10.0,
       "time_epoch": 1675668289,
       "source": "USGS eventpage"
+    },
+    {
+      "id": "lushan2013",
+      "name": "芦山2013 M7.0 (龙门山)",
+      "lat": 30.3,
+      "lng": 103.0,
+      "mag": 7.0,
+      "depth": 13.0,
+      "time_epoch": 1366416167.0,
+      "source": "CENC"
+    },
+    {
+      "id": "maduo2021",
+      "name": "玛多2021 M7.4 (青海)",
+      "lat": 34.59,
+      "lng": 98.34,
+      "mag": 7.4,
+      "depth": 17.0,
+      "time_epoch": 1621649049.0,
+      "source": "CENC"
+    },
+    {
+      "id": "luding2022",
+      "name": "泸定2022 M6.8 (四川)",
+      "lat": 29.59,
+      "lng": 102.08,
+      "mag": 6.8,
+      "depth": 16.0,
+      "time_epoch": 1662353539.0,
+      "source": "CENC"
     }
   ],
   "stations": [
@@ -11991,6 +12021,38 @@
       "lng": 31.4161,
       "vs30": 760.0,
       "network": "KO"
+    },
+    {
+      "id": "qingping",
+      "name": "绵竹清平台（清平镇）",
+      "lat": 31.546,
+      "lng": 104.114,
+      "vs30": null,
+      "network": "NSMNS China"
+    },
+    {
+      "id": "bxd51",
+      "name": "51BXD 宝兴县防震减灾局",
+      "lat": 30.37,
+      "lng": 102.81,
+      "vs30": null,
+      "network": "NSMNS China"
+    },
+    {
+      "id": "dawu",
+      "name": "大武地震台（玛沁大武镇）",
+      "lat": 34.48,
+      "lng": 100.24,
+      "vs30": null,
+      "network": "NSMNS China"
+    },
+    {
+      "id": "t2471",
+      "name": "T2471 石棉县新民乡烈度计",
+      "lat": 29.3635,
+      "lng": 102.238,
+      "vs30": null,
+      "network": "NSMNS China"
     }
   ],
   "records": [
@@ -27542,6 +27604,46 @@
       "pgv_cm_s": 0.696,
       "intensity_obs": null,
       "source_ref": "USGS ShakeMap stationlist (us6000jllz)",
+      "confidence": "verified"
+    },
+    {
+      "id": "wenchuan2008@qingping",
+      "event_id": "wenchuan2008",
+      "station_id": "qingping",
+      "pga_cm_s2": 824.1,
+      "pgv_cm_s": null,
+      "intensity_obs": null,
+      "source_ref": "中国地震局工程力学研究所《汶川地震强震观测》/ 李勇等《龙门山构造地貌与表面过程》",
+      "confidence": "verified"
+    },
+    {
+      "id": "lushan2013@bxd51",
+      "event_id": "lushan2013",
+      "station_id": "bxd51",
+      "pga_cm_s2": 1005.3,
+      "pgv_cm_s": null,
+      "intensity_obs": null,
+      "source_ref": "汪素云等 2013 西南交通大学学报 48(5) / Earthquake Science 26(3) field survey",
+      "confidence": "verified"
+    },
+    {
+      "id": "maduo2021@dawu",
+      "event_id": "maduo2021",
+      "station_id": "dawu",
+      "pga_cm_s2": 45.5,
+      "pgv_cm_s": null,
+      "intensity_obs": null,
+      "source_ref": "中国地震局地球物理研究所《2021年5月22日玛多MS7.4地震地震动特征》",
+      "confidence": "verified"
+    },
+    {
+      "id": "luding2022@t2471",
+      "event_id": "luding2022",
+      "station_id": "t2471",
+      "pga_cm_s2": 634.1,
+      "pgv_cm_s": null,
+      "intensity_obs": 9.1,
+      "source_ref": "Zhou et al. 2023 EQS 36(4):309-315, T2471 震中距28.4km/破裂投影距2.7km",
       "confidence": "verified"
     }
   ]
