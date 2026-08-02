@@ -101,7 +101,7 @@ def calculate_intensity(mag, distance, depth=0):
 
 
 def calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth, event_time=None,
-                          report_no=None, is_final=False):
+                          report_no=None, is_final=False, event_key=None):
     """调用新引擎评估单点烈度，返回 (local_intensity, detail_dict)。
     report_no/is_final 用于 σ_M/σ_R 动态化（报次越早不确定度越大）。"""
     res = engine_estimate_intensity(
@@ -110,6 +110,7 @@ def calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth, event_time=None,
         zone=loc.get("ZONE") or None,
         event_time=event_time,
         report_no=report_no, is_final=is_final,
+        event_key=event_key,
     )
     return res["intensity"], res
 
@@ -376,7 +377,8 @@ def process_event(event_data, dedup_key=None):
     for loc in SharedState.get_config():
         local_intensity, ires = calc_intensity_detail(
             loc, eq_lat, eq_lng, mag, depth, event_time,
-            report_no=(st["reports"] if key and st else None), is_final=is_final)
+            report_no=(st["reports"] if key and st else None), is_final=is_final,
+            event_key=(key or event_id or None))
         distance = ires["dist_km"]
         countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
         min_i = float(loc["MIN_INTENSITY"])

@@ -158,6 +158,20 @@ def residual_stats(rows, key="lg_pga"):
     return {"n": n, "bias": round(bias, 3), "std": round(std, 3), "rmse": round(rmse, 3)}
 
 
+def event_pgv_bias_from_rows(rows, frac=0.3, min_n=5):
+    """由对比行标定事件级 PGV 残差 δ_event = mean(ΔlgPGV)。
+    影子模式：按 R_eff 升序取前 frac 比例（早期到达/近台站）的实测残差
+    均值作为事件修正量，注册到引擎后用于该事件其余目标点的预测修正。
+    返回 (delta, n)；样本不足返回 (0.0, 0)。"""
+    rr = [r for r in rows if "error" not in r and r["residuals"].get("lg_pgv") is not None]
+    if len(rr) < min_n:
+        return 0.0, 0
+    rr = sorted(rr, key=lambda r: r["pred"]["r_used_km"])
+    k = max(1, int(round(len(rr) * frac)))
+    vals = [r["residuals"]["lg_pgv"] for r in rr[:k]]
+    return sum(vals) / len(vals), len(vals)
+
+
 def compare_all(engine=None, db_path=DB_PATH):
     """全部事件对比，返回 {event_id: rows}。"""
     db = load_db(db_path)

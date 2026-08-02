@@ -1305,6 +1305,8 @@ def event_region(lat, lng):
 
 
 _pgv_model = None
+_event_pgv_bias = {}       # event_key -> δ_event（lgPGV 事件级残差修正，影子模式）
+_EVENT_PGV_LOCK = threading.Lock()
 
 
 def _load_pgv_model():
@@ -1320,6 +1322,38 @@ def _load_pgv_model():
     except Exception:
         _pgv_model = None
     return _pgv_model
+
+
+def register_event_pgv_bias(event_key, delta_lg_pgv):
+    """注册事件级 PGV 残差修正 δ_event（影子模式）：
+    真实事件早期台站 PGV 实测到达后，用 mean(obs−pred) 标定并注册，
+    之后同一事件其余目标点的预测自动叠加该修正。
+    delta=0 或 event_key 为空时清除对应注册项。"""
+    if not event_key:
+        return
+    d = float(delta_lg_pgv) if delta_lg_pgv is not None else 0.0
+    with _EVENT_PGV_LOCK:
+        if abs(d) < 1e-9:
+            _event_pgv_bias.pop(event_key, None)
+        else:
+            _event_pgv_bias[event_key] = d
+
+
+def clear_event_pgv_bias(event_key=None):
+    """清除事件级 PGV 修正（event_key=None 时全部清除，测试/会话切换用）。"""
+    with _EVENT_PGV_LOCK:
+        if event_key:
+            _event_pgv_bias.pop(event_key, None)
+        else:
+            _event_pgv_bias.clear()
+
+
+def event_pgv_bias(event_key):
+    """返回已注册的事件级 PGV 修正 δ_event（无注册返回 0）。"""
+    if not event_key:
+        return 0.0
+    with _EVENT_PGV_LOCK:
+        return float(_event_pgv_bias.get(event_key, 0.0))
 
 
 def pgv_correction(region, r_eff_km, depth=0.0, vs30=500.0):
@@ -1395,7 +1429,7 @@ def pgv_correction_vec(region, r_eff_arr, vs30s, depth=0.0):
 # ==================== 主入口 ====================
 def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                        zone=None, vs30=None, axis="long", mag_ms=None, event_time=None,
-                       report_no=None, is_final=False, region=None):
+                       report_no=None, is_final=False, region=None, event_key=None):
     """单点烈度评估。
 
     参数:
@@ -1512,6 +1546,8 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
         rhyp_att = math.sqrt(r_used * r_used + depth * depth)
         r_used = r_used + _s * (rhyp_att - r_used)
     pgv_delta = pgv_correction(region_used, r_used, float(depth), vs30=vs30_used)
+    pgv_bias_event = event_pgv_bias(event_key)
+    pgv_delta += pgv_bias_event
 
     if r_used > MAX_R_KM:
         sigma, sigma_components = _sigma_total(m, r_used, zone_used, vs30_source, source_model,
@@ -1532,7 +1568,7 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                        sigma_m=sigma_mag_used(report_no, is_final),
                        sigma_r=sigma_r_km(r_used, float(depth), report_no),
                        region=region_used, pgv_correction=pgv_delta,
-                       source_conflict=source_conflict)
+                       source_conflict=source_conflict, pgv_bias_event=pgv_bias_event)
 
     # ---- 逐候选地震动概率加权：lgY_mix = Σ p_i·lgY_i（候选数=1 时退化为线源） ----
     if cand_r_list is not None:
@@ -1631,7 +1667,7 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                    sigma_m=sigma_mag_used(report_no, is_final),
                    sigma_r=sigma_r_km(r_used, float(depth), report_no),
                    region=region_used, pgv_correction=pgv_delta,
-                   source_conflict=source_conflict)
+                   source_conflict=source_conflict, pgv_bias_event=pgv_bias_event)
 
 
 def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
@@ -1642,7 +1678,7 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
             kappa=2.0, fault_candidates=None, mechanism_used=None,
             sigma_total=None, sigma_components=None, amp_pgv=None,
             sigma_source_candidates=0.0, sigma_m=None, sigma_r=None,
-            region=None, pgv_correction=0.0, source_conflict=False):
+            region=None, pgv_correction=0.0, source_conflict=False, pgv_bias_event=0.0):
     sigma = sigma_total if sigma_total is not None else ZONE_SIGMA.get(zone_used, 0.6)
     sigma_components = dict(sigma_components or {}) if sigma_components else {
         "att": round(ZONE_SIGMA.get(zone_used, 0.6), 3), "mag": 0.0, "dist": 0.0,
@@ -1730,6 +1766,7 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
         "sigma_source_candidates": round(sigma_source_candidates, 3),
         "region": region,
         "pgv_correction": round(pgv_correction, 3),
+        "pgv_bias_event": round(pgv_bias_event, 3),
         "source_conflict": bool(source_conflict),
         "intensity_control": intensity_control,
         "p_ge_3": round(p_ge_3, 3),
@@ -1828,7 +1865,7 @@ def prune_bounds(mag, eq_lat, eq_lng, depth, pad_deg=0.3, event_time=None):
 
 # ==================== 网格化批量计算 ====================
 def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
-                   res_km=5.0, zone=None, vs30_grid=None, event_time=None):
+                   res_km=5.0, zone=None, vs30_grid=None, event_time=None, event_key=None):
     """网格化批量烈度（NumPy 向量化；numpy 缺失时回退纯 Python 循环）。
     返回 (numpy 2D 数组 [rows][cols], dict 元信息)。
     中心点纬度跨度固定为 res_km 对应的度数，经度按纬度缩放，保证网格近似等距。
@@ -1938,6 +1975,8 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
         vs = _vs30_batch_vectorized(flat_lats, flat_lngs)
     # PGV 残差修正（table 查表 / model OLS 模型，逐格点向量化）
     pgv_delta_arr = pgv_correction_vec(region_used, r_used, vs, float(depth))
+    if event_pgv_bias(event_key):
+        pgv_delta_arr = pgv_delta_arr + event_pgv_bias(event_key)
 
     # 逐候选地震动混合（lgY_mix = Σ p_i·lgY_i）；无候选时走内部衰减路径
     rock = None

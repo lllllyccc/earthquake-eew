@@ -241,6 +241,21 @@ def main():
         r_jp["pgv_correction"], r_cn["pgv_correction"], r_dp["pgv_correction"],
         "PASS" if ok_pgvcorr else "FAIL"))
 
+    # 8h) 事件级 PGV 修正（影子模式：早期台站标定 → 同事件后续点生效）
+    ie.clear_event_pgv_bias()
+    r0 = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 26.57, 101.71, vs30=445,
+                               event_time=1210576081, event_key=None)
+    ie.register_event_pgv_bias("reg_ev_bias", 0.3)
+    r1 = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 26.57, 101.71, vs30=445,
+                               event_time=1210576081, event_key="reg_ev_bias")
+    ie.clear_event_pgv_bias()
+    ok_evb = abs(r1["pgv_bias_event"] - 0.3) < 1e-9 and \
+             r1["pgv_cm_s"] > r0["pgv_cm_s"] * 1.9 and r1["intensity"] >= r0["intensity"]
+    failed += 0 if ok_evb else 1
+    print("事件级PGV修正: bias=%.2f PGV %.2f->%.2f I %.2f->%.2f -> %s" % (
+        r1["pgv_bias_event"], r0["pgv_cm_s"], r1["pgv_cm_s"],
+        r0["intensity"], r1["intensity"], "PASS" if ok_evb else "FAIL"))
+
     # 8f) 近场饱和模式消融：tanh 连续饱和 ≤ clamp 硬截断
     _old_sat = ie.PGA_SAT_MODE
     ie.PGA_SAT_MODE = "tanh"

@@ -195,6 +195,8 @@ $$\delta = \mathrm{intercept} + \alpha_{\mathrm{JP}}\cdot\mathrm{JP} + \alpha_{\
 
 系数：intercept=+0.146、α_JP=−0.103、α_TR=+0.248、β=+0.228、γ=−0.134（γ 的 t 值 −0.84，不显著，说明 PGV 低估并非场地驱动）。应用时乘以半修正系数 0.5（防过冲，留一事件 CV 显示全量修正会平均过冲 −0.16）。约束与表 6a 查表模式（EEW_PGV_CORR_MODE=table 时的回退/对照）一致：R_eff<100 km 不上调、深源（h≥60 km）不适用、中国/尼泊尔修正量为 0。
 
+**事件级标定（影子模式）**：真实事件发生后，早期到达台站（R_eff≥100 km）的 PGV 实测残差均值 δ_event=mean(ΔlgPGV) 可注册为事件级修正（register_event_pgv_bias，ws_server 以事件 ID 透传），叠加到区域×距离模型之上。模拟评估（tools/calibrate_event_bias.py，reports/event-calibration-2026-08-02.md）显示：用早期 30% 台站标定后，晚期台站 ΔlgPGV bias 从 +0.29/+0.36/+0.51 降至 +0.20/+0.31/+0.15（东日本/土耳其 M7.8/M7.5）；标定必须排除 R_eff<100 km 的近场几何假象台站，否则事件修正会被近场反向偏差污染。
+
 **表 6a PGV 对数分段修正 δ（默认半修正量）**
 
 | 区域 | <60 km | 60~100 | 100~200 | 200~400 | ≥400 km |
