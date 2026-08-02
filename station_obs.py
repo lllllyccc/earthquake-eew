@@ -126,9 +126,9 @@ def compare_event(event_id, engine=None, db_path=DB_PATH):
         lg_pga = None
         lg_pgv = None
         i_res = None
-        if rec.get("pga_cm_s2") is not None and res["pga_cm_s2"] > 0:
+        if rec.get("pga_cm_s2") and rec["pga_cm_s2"] > 0 and res["pga_cm_s2"] > 0:
             lg_pga = math.log10(rec["pga_cm_s2"]) - math.log10(res["pga_cm_s2"])
-        if rec.get("pgv_cm_s") is not None and res["pgv_cm_s"] > 0:
+        if rec.get("pgv_cm_s") and rec["pgv_cm_s"] > 0 and res["pgv_cm_s"] > 0:
             lg_pgv = math.log10(rec["pgv_cm_s"]) - math.log10(res["pgv_cm_s"])
         if rec.get("intensity_obs") is not None:
             i_res = rec["intensity_obs"] - res["intensity"]
@@ -173,6 +173,7 @@ def compare_all(engine=None, db_path=DB_PATH):
 def report_markdown(results, out_path=None):
     """生成对比报告 markdown（含每个事件表格 + 汇总统计）。"""
     db = load_db()
+    max_rows = int(os.environ.get("EEW_REPORT_MAX_ROWS", "30"))
     lines = ["# 实测台站 PGA/PGV 对照报告", "",
              "生成时间: %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"), ""]
     agg_pga, agg_pgv, agg_i = [], [], []
@@ -187,7 +188,13 @@ def report_markdown(results, out_path=None):
         lines.append("")
         lines.append("| 台站 | 实测PGA | 预测PGA | ΔlgPGA | 实测PGV | 预测PGV | ΔlgPGV | 实测I | 预测I | ΔI | 源模型 |")
         lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
-        for r in rows:
+        shown = sorted(rows, key=lambda r: (
+            r["record"].get("pgv_cm_s") is not None,
+            r["record"].get("pgv_cm_s") or 0.0), reverse=True)
+        total_n = len(shown)
+        if total_n > max_rows:
+            shown = shown[:max_rows]
+        for r in shown:
             rec, st, pred, res = r["record"], r["station"], r["pred"], r["residuals"]
             lines.append("| %s | %s | %.1f | %s | %s | %.2f | %s | %s | %.2f | %s | %s |" % (
                 st.get("name", st["id"]),
@@ -201,6 +208,10 @@ def report_markdown(results, out_path=None):
                 pred["intensity"],
                 ("%+.2f" % res["intensity"]) if res["intensity"] is not None else "—",
                 pred["source_model"]))
+        if total_n > max_rows:
+            lines.append("")
+            lines.append("- 共 %d 条记录，表格仅展示前 %d 条（按实测PGV降序，统计仍基于全量）" % (
+                total_n, max_rows))
         lines.append("")
         s_pga = residual_stats(rows, "lg_pga")
         s_pgv = residual_stats(rows, "lg_pgv")
@@ -240,7 +251,9 @@ def report_markdown(results, out_path=None):
         lines.append("| ΔI | %d | %+.3f | %.3f |" % (m_i["n"], m_i["bias"], m_i["rmse"]))
     lines.append("")
     lines.append("> 说明：Δ = log10(实测) - log10(预测)，正值表示预测偏低；")
-    lines.append("> 站点观测多为基岩/软土差异与极端值，样本量小，仅供趋势参考。")
+    lines.append("> 数据来源：USGS ShakeMap stationlist（东日本2011 K-NET/KiK-net、土耳其2023 AFAD/Kandilli、")
+    lines.append("> 尼泊尔2015 NEIC）与已核实公开文献；K-NET 台站为地表软土记录，与基岩 GMPE 差异属预期，")
+    lines.append("> 样本以日本近场为主，聚合统计为各事件 bias 的等权平均，仅供趋势参考。")
     text = "\n".join(lines)
     if out_path:
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
