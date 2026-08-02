@@ -1,20 +1,20 @@
-# 基于国标分区衰减与仪器烈度映射的地震预警烈度估算方法
+# 基于国标分区衰减、有限断层几何与多源不确定度的地震预警烈度估算方法
 
-**作者**：（作者姓名）　　**单位**：（作者单位）　　**日期**：2026-08-01
+**作者**：（作者姓名）　　**单位**：（作者单位）　　**日期**：2026-08-02
 
 ---
 
 ## 摘要
 
-地震预警系统中，烈度是用户判断灾害程度的核心指标，但不同平台对同一地震给出的烈度往往差异显著，其根源在于衰减模型、震源处理和场地校正的口径不一致。本文提出一套面向工程应用的地震预警烈度估算方法：以现行国家标准 GB 18306—2015《中国地震动参数区划图》的四分区地震动参数衰减关系为物理先验，采用"点源—线源"连续过渡的震源几何模型（破裂包络 + 区域断层走向库），引入基于 Vs30 的场地放大、深源修正、震级口径归一化、远场外推截断与动态剪枝，最终依据 GB/T 17742—2020《中国地震烈度表》映射为仪器烈度，并输出标准差不确定度。验证结果表明：云南普洱市墨江县 M4.9 地震在震中距 375 km 处仪器烈度计算值为 0（与主流平台口径一致）；云南漾濞 M6.4 地震近场（8.6 km）计算烈度 9.3（官方仪器烈度 8.4，偏差在 1σ 内）；汶川 M8.0 地震在考虑有限断层包络后，北川计算烈度由点源假设的 5.8 提升至 9.2，成都为 6.7（宏观烈度 VII），显著改善了沿破裂带城镇的烈度估计。系统单点计算耗时约 0.02 ms，2.6 万点网格计算约 37 ms，满足地震预警的实时性要求。
+地震预警系统中，烈度是用户判断灾害程度的核心指标，但不同平台对同一地震给出的烈度往往差异显著，其根源在于衰减模型、震源处理、场地校正与不确定度表达的口径不一致。本文提出一套面向工程应用的地震预警烈度估算方法：以现行国家标准 GB 18306—2015《中国地震动参数区划图》四分区地震动衰减关系为物理先验，采用"点源—线源"smoothstep 连续过渡的震源几何模型；断层几何取自 GEM 全球活动断层库（2603 条折线），按距离似然、滑移率与俯冲逆冲先验对多候选做概率加权，并支持 USGS 震源机制解延迟更新（50 km/10 min/0.5 级容差）与方位不确定度椭圆兜底；场地效应采用 Vs30 四级回退（实测钻孔约束 2024 版 → 全球混合模型 → 地貌代理 → 默认基岩）；配套深源连续过渡修正、震级更新抖动控制、分区边界 40 km 缓冲混合、远场 PGA/PGV 双判据截断与近场 1.2g 饱和；最终按 GB/T 17742—2020 映射为仪器烈度，并以一阶误差传播合成多源标准差 σ 与超越概率 P(I≥T)。验证表明：墨江 M4.9 远场 375 km 处烈度为 0（与主流平台一致）；漾濞 M6.4 近场 8.6 km 计算烈度 9.2（官方仪器烈度 8.4）；汶川 M8.0 引入线源包络后北川烈度由点源的 5.2 提升至 8.2、青川由 3.8 提升至 6.4；土耳其 2023（两次）、尼泊尔 2015、东日本 2011 四个特大地震的 GEM 加权走向全部通过构造校验，16 个城市 15 个通过（博卡拉为已知保守高估）；基于 1490 个实测台站、1555 条 PGA/PGV 记录的残差对照表明，PGA 事件平均对数偏差 +0.07、PGV 系统性偏低 +0.32，主要误差源为场地效应。系统单点热调用 0.56 ms、M8 网格（约 1.3 万点）46.5 ms，满足地震预警实时性要求。
 
-**关键词**：地震预警；仪器烈度；衰减关系；有限断层；场地效应；GB/T 17742—2020
+**关键词**：地震预警；仪器烈度；有限断层；活动断层库；概率加权；场地效应；不确定度合成；GB/T 17742—2020
 
 ## Abstract
 
-Seismic intensity is the core indicator for users to perceive earthquake damage in an early warning system, yet different platforms often report inconsistent intensities for the same event due to divergent attenuation models, source treatments, and site corrections. This paper proposes an engineering-oriented intensity estimation method for earthquake early warning. It adopts the four-zone ground-motion attenuation relations of the national standard GB 18306—2015 as the physical prior, introduces a point-source to line-source continuous transition source model with a rupture envelope and a regional fault-strike database, incorporates Vs30-based site amplification, deep-event correction, magnitude-type normalization, far-field extrapolation with truncation, and dynamic pruning, and finally maps the corrected PGA/PGV to instrumental intensity according to GB/T 17742—2020 with standard-deviation uncertainty. Validation shows that the calculated intensity of the Mojiang, Yunnan M4.9 event at an epicentral distance of 375 km is 0, consistent with mainstream platforms; the near-field (8.6 km) intensity of the Yangbi M6.4 event is 9.3 versus the officially reported instrumental intensity of 8.4, within one standard deviation; and for the 2008 Wenchuan M8.0 earthquake, the estimated intensity at Beichuan improves from 5.8 (point-source assumption) to 9.2 with the finite-fault envelope, while Chengdu is estimated at 6.7 (observed macroseismic intensity VII). The system costs about 0.02 ms per point and 37 ms for a 26k-point grid, meeting real-time early-warning requirements.
+Intensity is the core indicator for users to perceive earthquake damage in an early warning system, yet different platforms often report inconsistent intensities for the same event due to divergent attenuation models, source treatments, site corrections, and uncertainty representations. This paper proposes an engineering-oriented instrumental-intensity estimation method for earthquake early warning. It adopts the four-zone ground-motion attenuation relations of the Chinese national standard GB 18306—2015 as the physical prior and introduces a point-source to line-source continuous transition model based on the smoothstep weighting function. Fault geometry is taken from the GEM Global Active Faults Database (2,603 polyline segments) with probabilistic weighting over multiple candidates using distance likelihood, slip-rate prior, and a subduction-thrust prior for large events, together with delayed USGS focal-mechanism updates (tolerances: 50 km / 10 min / 0.5 magnitude) and an azimuth-uncertainty ellipse fallback. Site effects are handled by a four-level Vs30 fallback chain (borehole-constrained 2024 model, global hybrid model, geomorphology proxy, and default bedrock). The pipeline further includes continuous deep-event correction, magnitude-update jitter control, a 40 km zone-boundary blending buffer, dual PGA/PGV far-field truncation, and a near-field 1.2g saturation cap. Ground motions are finally mapped to instrumental intensity following GB/T 17742—2020, with a first-order error-propagation total standard deviation σ and exceedance probabilities P(I≥T). Validation shows that the intensity of the Mojiang M4.9 event at 375 km is 0, consistent with mainstream platforms; the near-field (8.6 km) intensity of the Yangbi M6.4 event is 9.2 versus the officially reported 8.4; for the 2008 Wenchuan M8.0 earthquake, the line-source envelope raises the estimated intensity at Beichuan from 5.2 (point source) to 8.2 and at Qingchuan from 3.8 to 6.4. Weighted strikes from the GEM database pass tectonic checks for four great earthquakes (Turkey 2023×2, Nepal 2015, Tohoku 2011), and 15 of 16 city checks pass. Residual analysis on 1,555 PGA/PGV records from 1,490 stations yields an event-averaged log-PGA bias of +0.07 and a systematic PGV underestimation of +0.32, with site effects as the dominant error source. The system costs 0.56 ms per point (warm) and 46.5 ms for an M8 grid of about 13,000 points, meeting real-time early-warning requirements.
 
-**Keywords**: earthquake early warning; instrumental intensity; attenuation relation; finite fault; site effect; GB/T 17742—2020
+**Keywords**: earthquake early warning; instrumental intensity; finite fault; active fault database; probabilistic weighting; site effect; uncertainty propagation; GB/T 17742—2020
 
 ---
 
@@ -22,23 +22,25 @@ Seismic intensity is the core indicator for users to perceive earthquake damage 
 
 地震预警（Earthquake Early Warning, EEW）利用震源附近台网先于破坏性地震波到达目标区域的时间差，在震动来临前发布警报。烈度是衡量地面震动强弱与破坏潜力的物理量，预警消息中"预估烈度"直接决定用户是否采取避险行动，因此其计算口径的科学性与一致性至关重要。然而，不同平台对同一地震给出的烈度往往差异明显。例如，2026 年 7 月 31 日云南普洱市墨江县 M4.9 地震，第三方平台对震中距约 375 km 的四川攀枝花给出的烈度为 0（无感），而若干经验公式给出约 1.2，这一差异直接影响预警触发与用户信任。
 
-传统烈度估算主要有两类途径：一是宏观烈度衰减关系，通过震级与距离直接回归烈度（如汪素云等，2000），优点是直观，缺点是无法反映场地差异与有限断层几何；二是仪器烈度，将衰减模型预测的峰值加速度（PGA）、峰值速度（PGV）按国家标准映射为仪器烈度（GB/T 17742—2020），物理含义明确，但依赖可靠的地震动衰减模型。国内外研究与实践表明（明小娜等，2021），仪器烈度与宏观烈度在多数台站吻合，偏差±1 度以内比例可达 93.75%，适合作为预警系统的烈度计算依据。
+传统烈度估算主要有两类途径：一是宏观烈度衰减关系，通过震级与距离直接回归烈度（如汪素云等，2000），优点是直观，缺点是无法反映场地差异与有限断层几何；二是仪器烈度，将衰减模型预测的峰值加速度（PGA）、峰值速度（PGV）按国家标准映射为仪器烈度（GB/T 17742—2020），物理含义明确，但依赖可靠的地震动衰减模型。国内外研究与实践表明（明小娜等，2021），仪器烈度与宏观烈度在多数台站吻合，偏差在 ±1 度以内的比例可达 93.75%，适合作为预警系统的烈度计算依据。
 
-针对上述问题，本文构建了一套"物理先验—震源几何—场地效应—国标映射"四层烈度估算管线，主要贡献包括：
+针对上述问题，本文构建了一套"物理先验—震源几何—场地效应—不确定度—国标映射"五层烈度估算管线，主要贡献包括：
 
-（1）以 GB 18306—2015 四分区地震动参数衰减关系为物理先验，按经纬度自动选择构造区衰减系数，并对官方适用范围（R≤200 km）之外的远场采用"外推 + 物理下限截断"策略；
+（1）以 GB 18306—2015 四分区地震动衰减关系为物理先验，按经纬度自动选择构造区系数，并支持可配置的高频介质吸收项、远场 PGA/PGV 双判据外推截断与近场物理饱和；
 
-（2）提出"点源—线源"连续过渡的震源几何模型：小震（M≤6.0）采用点源，特大地震（M≥7.5）采用有限断层线源，中间震级通过 smoothstep 连续权重过渡，避免烈度场突变；破裂长度采用 Wells & Coppersmith（1994）标定关系，并引入 2 倍破裂包络以覆盖单向/双向破裂的最坏情形；
+（2）将震源几何从"固定走向示例库 + 固定 2 倍包络"升级为"GEM 全球活动断层库多候选概率加权 + 震级相关包络系数 κ(M) + USGS 机制解延迟更新 + 方位不确定度椭圆兜底"，并用 smoothstep 实现点源到线源的连续过渡，避免固定阈值切换造成的烈度场突变；
 
-（3）引入基于 Vs30 的场地放大、深源修正、震级口径归一化与标准差不确定度输出，并实现满足实时性要求的动态剪枝与网格化批量计算。
+（3）引入 Vs30 四级回退（实测钻孔约束 2024 版优先）、深源修正连续过渡（60～100 km 主修正、30～120 km 不确定度标记）、震级更新抖动控制（0.2/0.3 阈值）与分区边界 40 km 缓冲混合，提升结果稳定性；
+
+（4）将不确定度从单一衰减标准差升级为一阶误差传播的多源 σ 合成，并输出超越概率 P(I≥T)；同时建立实测台站 PGA/PGV 对照库（7 事件、1490 台站、1555 条记录），形成"预测—实测"残差闭环。
 
 ## 2 方法
 
 ### 2.1 总体架构
 
-系统接收多源地震事件（中国地震预警网/日本气象厅经第三方通道、P2P、USGS 等），解析震级、震中、深度后，对每个监控目标点依次执行：震级口径归一化 → 震源几何建模（点源/线源）→ 分区判定 → PGA/PGV 衰减预测 → 场地放大与近场饱和 → 深源修正 → 仪器烈度映射。网格场景则先按震级与走向确定动态剪枝范围，再以 NumPy 向量化批量计算。全管线部署于单台 1 GB 内存服务器，满足单点 <3 ms、数万点网格 <50 ms 的性能指标。
+系统接收多源地震事件（中国地震预警网/日本气象厅经第三方通道、P2P、USGS 等），解析震级、震中、深度后，对每个监控目标点依次执行：震级口径归一化 → 震级更新抖动控制 → 震源几何建模（点源/线源，GEM 断层候选概率加权）→ 分区判定（含边界缓冲混合）→ Vs30 分级回退与场地放大 → PGA/PGV 衰减预测 → 深源修正与近场饱和 → 远场双判据截断 → 仪器烈度映射 → 多源 σ 合成与超越概率。网格场景先按震级与破裂包络确定动态剪枝范围，再以 NumPy 向量化批量计算。全管线部署于单台 1 GB 内存服务器，实测满足单点 <3 ms、数万点网格 <50 ms 的性能指标。
 
-### 2.2 物理衰减基底：GB 18306—2015 分区模型
+### 2.2 物理衰减基底：GB 18306—2015 四分区模型与远场处理
 
 本文采用《中国地震动参数区划图》（GB 18306—2015）编制过程中建立的衰减关系（俞言祥等，2006）：
 
@@ -58,7 +60,7 @@ $$\lg Y = A + B M + C\lg(R + D e^{E M}) \qquad (1)$$
 **表 2 四分区 PGA 长轴衰减系数（M≤6.5 / M>6.5）**
 
 | 分区 | A | B | A′ | B′ | C | D | E |
-|---|---|---|---|---|---|---|---|
+|---|---|---|---|---|---|---|
 | 东部强震区 | 1.979 | 0.671 | 3.533 | 0.432 | −2.315 | 2.088 | 0.399 |
 | 中强地震区 | 2.417 | 0.498 | 3.706 | 0.298 | −2.079 | 2.802 | 0.295 |
 | 新疆区 | 1.791 | 0.720 | 3.403 | 0.472 | −2.389 | 1.772 | 0.424 |
@@ -67,7 +69,7 @@ $$\lg Y = A + B M + C\lg(R + D e^{E M}) \qquad (1)$$
 **表 3 四分区 PGV 长轴衰减系数（M≤6.5 / M>6.5）**
 
 | 分区 | A | B | A′ | B′ | C | D | E |
-|---|---|---|---|---|---|---|---|
+|---|---|---|---|---|---|---|
 | 东部强震区 | −0.363 | 0.791 | 1.437 | 0.513 | −2.103 | 2.088 | 0.399 |
 | 中强地震区 | 0.093 | 0.621 | 1.640 | 0.382 | −1.889 | 2.802 | 0.295 |
 | 新疆区 | −0.547 | 0.840 | 1.310 | 0.554 | −2.181 | 1.772 | 0.424 |
@@ -75,61 +77,97 @@ $$\lg Y = A + B M + C\lg(R + D e^{E M}) \qquad (1)$$
 
 注：A、B 为 M≤6.5 系数，A′、B′ 为 M>6.5 系数；C、D、E 两段共用；σ（PGA）=0.236，σ（PGV）=0.271。
 
-远场处理：当 R>200 km 时，模型超出官方标定范围，本文继续按式（1）外推衰减，并设置物理下限截断——当外推 PGA 低于 0.5 cm/s² 时按无感（0）处理，避免远场虚警。
+（1）**高频介质吸收项**：为满足远场对数衰减连续平滑，支持在式（1）基础上叠加介质吸收项
+
+$$Y' = Y \cdot 10^{-D_{\mathrm{abs}} R_{\mathrm{hyp}}} \qquad (2)$$
+
+式中 R_hyp 为震源距（km），D_abs 为吸收系数（dB/km），默认关闭（D_abs=0），可按区域标定后启用。
+
+（2）**远场外推与双判据截断**：当 R>200 km 时模型超出官方标定范围，本文继续按式（1）外推衰减，并设置物理下限截断——仅当外推 PGA<0.5 cm/s² **且** PGV<0.2 cm/s 时按无感（0）处理；单一判据（仅 PGA 低）不足以判定无感，因为特大地震远场的 PGV 仍可具有感知量级。阈值均可配置，避免远场虚警同时不误杀远场大震。
 
 ### 2.3 仪器烈度映射：GB/T 17742—2020
 
 依据《中国地震烈度表》（GB/T 17742—2020）附录 A，仪器烈度由合成地震动的 PGA 与 PGV 分别计算后合成：
 
-$$I_A = 3.17\lg(\mathrm{PGA}) + 6.59 \qquad (2)$$
+$$I_A = 3.17\lg(\mathrm{PGA}) + 6.59 \qquad (3)$$
 
-$$I_V = 3.00\lg(\mathrm{PGV}) + 9.77 \qquad (3)$$
+$$I_V = 3.00\lg(\mathrm{PGV}) + 9.77 \qquad (4)$$
 
 式中 PGA 单位为 m/s²，PGV 单位为 m/s。当 |I_A − I_V|≤1.0 时取两者平均值，否则核查后取较大值：
 
-$$I = \begin{cases} (I_A + I_V)/2, & |I_A - I_V| \le 1.0 \\ \max(I_A, I_V), & |I_A - I_V| > 1.0 \end{cases} \qquad (4)$$
+$$I = \begin{cases} (I_A + I_V)/2, & |I_A - I_V| \le 1.0 \\ \max(I_A, I_V), & |I_A - I_V| > 1.0 \end{cases} \qquad (5)$$
 
 最终结果钳位于 [0, 12] 区间。注意模型输出的 PGA/PGV 单位为 cm/s²、cm/s，映射前需换算为 m/s²、m/s。
 
 ### 2.4 震源几何模型
 
-**（1）破裂长度与包络。** 采用 Wells & Coppersmith（1994）全类型地下破裂长度标定关系：
+#### 2.4.1 破裂长度与震级相关包络
 
-$$\lg L = 0.59M - 2.44 \qquad (5)$$
+采用 Wells & Coppersmith（1994）标定关系估计破裂长度。破裂类型未知时使用全类型地下破裂长度：
 
-式中 L 为破裂长度（km）。预警速报阶段震源机制与破裂方向未知，为覆盖单向、双向破裂的最坏情形，本文构造破裂包络：
+$$\lg L = 0.59M - 2.44 \qquad (6)$$
 
-$$L_{\mathrm{env}} = \kappa L, \quad \kappa = 2 \qquad (6)$$
+由震源机制或断层库获得破裂类型时，按地表破裂长度 SRL 分类标定（表 4）；俯冲带专用关系（Blaser et al.，2010）系数暂为占位，待核实原文后启用。
+
+**表 4 破裂长度标定系数（lg SRL = B·M + A，km）**
+
+| 破裂类型 | A | B | 来源 |
+|---|---|---|---|
+| 全类型（地下破裂，默认） | −2.44 | 0.59 | Wells & Coppersmith (1994) |
+| 走滑 | −3.55 | 0.74 | Wells & Coppersmith (1994) |
+| 逆冲 | −1.05 | 0.43 | Wells & Coppersmith (1994) |
+| 正断 | −2.04 | 0.50 | Wells & Coppersmith (1994) |
+| 俯冲带界面/板内 | — | — | Blaser et al. (2010)，待启用 |
+
+预警速报阶段震源机制与破裂方向未知，为覆盖单向、双向破裂的最坏情形，构造破裂包络：
+
+$$L_{\mathrm{env}} = \kappa(M)\, L \qquad (7)$$
+
+包络系数 κ 随震级连续变化（smoothstep），小震取下限 2.0，M≥8.5 取上限 2.5，中间在 [6.5, 8.5] 平滑过渡：
+
+$$\kappa(M) = 2.0 + 0.5 \cdot s\big(\tfrac{M-6.5}{2.0}\big), \quad s(t)=3t^2-2t^3 \qquad (8)$$
 
 该包络等价于以震中为中心、总长 2L 的线段，已数值验证与"单向 S、单向 S+180°、双向 L/2"三候选取最小值严格等价，工程实现仅需一个参数。
 
-**（2）点源—线源连续过渡。** 为避免固定震级阈值造成的烈度场突变，采用 smoothstep 连续权重：
+#### 2.4.2 点源—线源连续过渡
 
-$$w(M) = 3t^2 - 2t^3, \quad t = \frac{M - 6.0}{1.5}, \quad 0 \le t \le 1 \qquad (7)$$
+为避免固定震级阈值造成的烈度场突变，采用 smoothstep 连续权重：
 
-$$R_{\mathrm{eff}} = w(M) R_{\mathrm{rup}} + (1 - w(M)) R \qquad (8)$$
+$$w(M) = 3t^2 - 2t^3, \quad t = \frac{M - 6.0}{1.5}, \quad 0 \le t \le 1 \qquad (9)$$
 
-式中 R 为震中距，R_rup 为目标点到破裂线段的最短距离。M≤6.0 时 w=0（纯点源），M≥7.5 时 w=1（完全线源），中间平滑过渡；smoothstep 在端点处一阶导数为 0，避免了线性过渡的折角问题。R_eff 为混合距离，仅用于烈度计算。
+$$R_{\mathrm{eff}} = w(M) R_{\mathrm{rup}} + (1 - w(M)) R \qquad (10)$$
 
-**（3）断层走向库与径向兜底。** 当震中位于已知断裂带范围内时，从区域断层方向库读取走向方位角，构造以震中为中心的破裂线段并计算点到线段距离 R_rup；未命中走向时采用保守的径向近似：
+式中 R 为震中距，R_rup 为目标点到破裂包络的最短距离。M≤6.0 时 w=0（纯点源），M≥7.5 时 w=1（完全线源），中间平滑过渡；smoothstep 在端点处一阶导数为 0，避免了线性过渡在 M=6.0、7.5 处的折角，从而避免震级小幅修正（如 5.99→6.01）引起的 PGA 空间梯度或时间演化阶跃。
 
-$$R_{\mathrm{rup}} = \max(0, \; R - L_{\mathrm{env}}/2) \qquad (9)$$
+#### 2.4.3 GEM 活动断层库与多候选概率加权
 
-即假定破裂可能沿任意方向延伸，取最不利距离，保证不漏报。表 4 给出内置断层方向库（示例，可按区域扩展）。
+断层走向库已从示例方框库升级为 GEM 全球活动断层数据库（Global Active Faults Database，Styron & Pagani，2020），共 2603 条折线断层，覆盖中国大陆、欧洲/土耳其与日本等区域，每条记录含分段几何、走向、倾角、滑动类型与滑动速率。检索按震级相关搜索半径进行：M<7 用小震默认半径，M≥7 按破裂长度放宽（上限 300 km），以覆盖俯冲带等"震中距断层迹线较远"的场景。
 
-**表 4 区域断层方向库（示例，走向为北偏东方位角）**
+多候选不做"只取最近"，而是概率加权。候选断层 i 的先验得分
 
-| 断裂带 | 纬度范围 | 经度范围 | 走向/° |
-|---|---|---|---|
-| 龙门山断裂带 | 30.0~34.0 | 102.5~105.8 | 45 |
-| 鲜水河断裂带 | 29.0~32.5 | 100.0~102.5 | 135 |
-| 安宁河-则木河断裂 | 26.0~29.5 | 101.5~103.2 | 10 |
-| 小江断裂带 | 23.0~26.5 | 102.5~104.5 | 10 |
-| 红河断裂带 | 22.0~26.0 | 100.0~103.5 | 135 |
+$$s_i = \exp\!\Big(-\frac{d_i^2}{2\sigma_d^2}\Big) \cdot \mathrm{prior}(v_i) \cdot B_i \qquad (11)$$
+
+式中 d_i 为震中到断层折线的最短距离，σ_d=40 km 为距离似然尺度；prior(v_i) 为滑动速率先验（高滑动速率断层更可能是发震构造，上限 3 倍）；B_i 为俯冲逆冲先验——当 M≥7.0 且候选为俯冲逆冲型（Megathrust）时取 20 倍，因为特大地震在俯冲带主要沿巨型逆冲破裂，而非附近小规模陆上断裂。得分归一化后得到候选概率 p_i（参与加权候选数 ≤5，概率下限 0.05），最终走向按轴向数据圆周平均得到（走向折半到 [0,180°) 消除 ±180° 歧义）：
+
+$$\bar{s} = \frac{1}{2}\arg\!\Big(\sum_i p_i e^{\,2j\theta_i}\Big) \bmod 180^\circ \qquad (12)$$
+
+目标点到"概率加权走向对应的破裂包络线段"的最短距离即为 R_rup。
+
+#### 2.4.4 震源机制解延迟更新
+
+速报阶段（0～10 s）无机制解，系统以断层库走向保守计算；USGS 震源机制产品延迟数分钟到位后，通过注册接口按 50 km / 10 min / 0.5 级容差匹配事件，命中即以机制解走向为唯一候选覆盖断层库结果（source_model 仍为 line），并标记 mechanism_used，供复盘与概率重算。机制解覆盖避免了断层库走向与真实破裂构造偏差造成的系统性误差。
+
+#### 2.4.5 方位不确定度椭圆与径向兜底
+
+当断层库未命中断层、但区域先验库给出参考走向时，不再直接采用纯径向保守近似，而是在参考走向 ±15°（方位不确定度）内采样 7 条候选线段，取目标点到各线段距离的最小值作为 R_rup（line_azimuth），在保留不漏报的前提下降低径向兜底的过度保守；无任何走向先验时才退化为纯径向：
+
+$$R_{\mathrm{rup}} = \max(0,\; R - L_{\mathrm{env}}/2) \qquad (13)$$
+
+即假定破裂可能沿任意方向延伸，取最不利距离。
 
 ### 2.5 场地效应
 
-本文采用基于 Vs30 的 PGA 放大系数，参考点取值如表 5 所示（NEHRP/Borcherdt 类弱震动线性段），以对数线性插值获得连续放大系数：
+本文采用基于 Vs30 的 PGA 放大系数，参考点如表 5 所示（NEHRP/Borcherdt 类弱震动线性段），以对数线性插值获得连续放大系数：
 
 **表 5 场地放大系数参考点**
 
@@ -141,103 +179,203 @@ $$R_{\mathrm{rup}} = \max(0, \; R - L_{\mathrm{env}}/2) \qquad (9)$$
 | 180 | 1.60 |
 | 100 | 2.50 |
 
-Vs30 数据采用 USGS 全球 30 弧秒混合 Vs30 模型（Wald & Allen，2007；Heath et al.，2020），离线预处理为中国大陆区 0.05° 网格（uint16 二进制 1.7 MB + SQLite 索引 20 MB），运行时查表 O(1)，避免解析原生 GeoTIFF；数据缺失时回退默认基岩值 500 m/s。处理流程采用流式分块读取，峰值内存占用数十 MB，适配低配服务器。此外，对 M≥7.5 的近场 PGA 施加 1.2g（1176 cm/s²）物理上限，防止极软场地放大后近场 PGA 异常偏大。
+Vs30 取值采用**四级回退**（表 6），优先使用 2024 版实测钻孔约束 30 弧秒 Vs30 网格（中国大陆 NewSCK 数据集），其次为 USGS 全球 30 弧秒混合 Vs30 模型（Wald & Allen，2007；Heath et al.，2020），再次为地貌分类代理值（盆地/平原/高原典型值），最后回退默认基岩 500 m/s。每次查询返回 (vs30, vs30_source) 供日志与 σ 标定使用。
+
+**表 6 Vs30 分级回退链**
+
+| 优先级 | 数据源 | vs30_source 标记 | σ_site |
+|---|---|---|---|
+| 1 | 实测钻孔约束网格（2024 版，30 弧秒） | local_borehole | 0.10 |
+| 2 | USGS 全球混合 Vs30 模型（30 弧秒） | global_model | 0.15 |
+| 3 | 地貌分类代理（盆地/平原/高原典型值） | geomorphology_proxy | 0.20 |
+| 4 | 默认基岩 500 m/s | default_fallback | 0.30 |
+| 用户指定 | 监控点配置 | user_override | 0.10 |
+
+数据处理采用离线预处理（uint16 二进制网格 + 元数据），运行时整块载入内存、查表 O(1)，避免解析原生 GeoTIFF 大文件，峰值内存占用数十 MB，适配低配服务器。此外，对 M≥7.5 的近场 PGA 施加 1.2g（1176 cm/s²）物理上限，防止极软场地放大后近场 PGA 异常偏大：
+
+$$\mathrm{PGA} = \min(\mathrm{PGA}, 1176\ \mathrm{cm/s^2}), \quad M \ge 7.5 \qquad (14)$$
 
 ### 2.6 深源修正与震级口径归一化
 
-（1）深源修正：GB 18306—2015 模型按浅源地震标定，对深度大于 70 km 的事件（如日本深源地震）会系统性高估。本文在深源事件中将衰减距离修正为震源距：
+（1）**深源修正连续过渡**：GB 18306—2015 模型按浅源地震标定，对深源事件会系统性高估。本文不再使用 70 km 硬阈值，而是引入连续过渡：深度 h∈[60, 100] km 内，以 smoothstep 权重 s(h) 从震中距线性过渡到震源距，
 
-$$R_{\mathrm{att}} = \sqrt{R_{\mathrm{eff}}^2 + h^2}, \quad h > 70\ \mathrm{km} \qquad (10)$$
+$$R_{\mathrm{att}} = R + s(h)\big(\sqrt{R^2+h^2} - R\big), \quad s(h)=3t^2-2t^3,\ t=\tfrac{h-60}{40} \qquad (15)$$
 
-并在结果中标记深源事件。
+深度 h≥30 km 的事件标记为深源事件（σ 附加 +0.10）；h≥120 km 完全采用震源距。
 
-（2）震级口径归一化：不同数据源震级定义不同（USGS 为矩震级 Mw，日本气象厅速报为 Mj，中国速报为近震/面波震级），本文按数据源配置换算：USGS 直用 Mw；JMA/P2P 在 Mj>8.0 时上修 0.3（近似 Mw，经验值待历史事件标定）；CENC 默认不换算。换算规则可配置。
+（2）**震级口径归一化**：不同数据源震级定义不同（USGS 为矩震级 Mw，日本气象厅速报为 Mj，中国速报为近震/面波震级），本文按数据源配置换算：USGS 直用 Mw；JMA/P2P 在 Mj>8.0 时上修 0.3（近似 Mw，经验值待历史事件标定）；CENC 默认不换算。换算规则可配置。
 
-### 2.7 不确定性估计
+### 2.7 震级更新抖动控制
 
-烈度衰减关系自带标准差（表 1），本文直接将其作为仪器烈度的 1σ 不确定度，输出 I±σ 区间，供预警消息与可视化展示，不参与触发判定。
+速报震级随信息更新会小幅波动（如 5.99→6.01），直接采用会引起烈度来回跳变。本文采用阈值控制（表 7）：早期报（≤3 报）、最终报、上修幅度 ≥0.2 级、下调幅度 ≥0.3 级一律采用；其余小幅抖动抑制（保持旧震级），从而在"及时反映真值"与"避免烈度跳变"之间折中。
 
-### 2.8 动态剪枝与性能优化
+**表 7 震级更新采用规则**
+
+| 场景 | 判定 | 处理 |
+|---|---|---|
+| 早期报（报次 ≤3） | — | 采用 |
+| 上修 | ΔM ≥ +0.2 | 采用 |
+| 下调 | ΔM ≤ −0.3 | 采用（降级需更大证据） |
+| 最终报 | is_final | 采用 |
+| 其他小幅变化 | 其余 | 抑制（保持旧震级） |
+
+### 2.8 分区边界缓冲混合
+
+分区判定若为硬边界，目标点跨过分区线时烈度会阶跃。本文在边界两侧 40 km 缓冲带内做对数域 smoothstep 混合：设目标点距边界距离 d，自身分区权重 w_zone=0.5+0.5·s(d/40)，则
+
+$$\lg Y = w_{\mathrm{zone}} \lg Y_{\mathrm{self}} + (1-w_{\mathrm{zone}}) \lg Y_{\mathrm{neighbor}} \qquad (16)$$
+
+缓冲区外 w_zone=1（纯自身分区），保证远场连续性。
+
+### 2.9 多源不确定度合成与概率烈度
+
+烈度不确定度不再取单一衰减标准差，而按一阶误差传播合成：
+
+$$\sigma_I^2 = \sigma_{\mathrm{att}}^2 + \Big(\frac{\partial I}{\partial M}\sigma_M\Big)^2 + \Big(\frac{\partial I}{\partial R}\sigma_R\Big)^2 + \sigma_{\mathrm{site}}^2 + \sigma_{\mathrm{source}}^2 + \sigma_{\mathrm{extra}}^2 \qquad (17)$$
+
+式中：σ_att 取表 1 分区标准差；∂I/∂M、∂I/∂R 用中心差分数值求导；σ_M=0.2（速报口径），σ_R=15 km；σ_site 按 vs30_source 分级（表 6）；σ_source 按源模型分级（点源 0.15 / 线源 0.20 / 方位椭圆 0.25 / 径向 0.35）；σ_extra 为深源（+0.10）与远场外推（+0.15）附加项；合成上限 σ_max=1.5。各分量随结果输出（sigma_components），供日志与面板复盘。
+
+基于合成 σ 输出超越概率（正态近似）：
+
+$$P(I \ge T) = 1 - \Phi\Big(\frac{T-I}{\sigma_I}\Big) \qquad (18)$$
+
+典型结果：汶川 M8.0 北川（σ=1.10）P(I≥6)=0.99、P(I≥7)=0.86；概率烈度当前仅作展示与辅助决策，触发判定仍按确定烈度阈值。
+
+### 2.10 动态剪枝与性能优化
 
 网格计算前先求剪枝半径：以震中所在分区与默认 Vs30 二分搜索"烈度衰减至 1.5 度"的半径。M≤6.0 采用圆形剪枝（以震中为圆心）；M>6.0 采用沿破裂包络两端膨胀的矩形剪枝，避免类似汶川地震东北向 300 km 极灾区被圆形剪枝误杀。所有计算以 NumPy 向量化实现（Haversine 距离、点到线段距离、分区射线法、衰减公式、场地放大），烈度低于 1.5 度的格点不参与计算并返回 0。
+
+### 2.11 降级策略与链路日志
+
+引擎输出 degraded 标记（vs30_fallback、source_radial/source_azimuth 等）与 engine_health() 健康检查（断层库条数、Vs30 网格、ML 模型状态），数据依赖缺失时自动降级而非崩溃；完整计算链路日志（震级归一化、分区、源模型、κ、断层候选、σ 分量、概率烈度等中间量）逐项记录，供排障与复盘。
 
 ## 3 验证与结果
 
 ### 3.1 基准事件验证
 
-选取三个典型事件进行验证，结果见表 6。墨江 M4.9 为远场小震，验证"无感"口径；漾濞 M6.4 为近场中强震，与官方仪器烈度对比（明小娜等，2021）；汶川 M8.0 为特大地震，验证有限断层几何与包络对沿破裂带城镇烈度的改善。
+选取典型事件验证"无感口径、近场中强震、特大地震、深源"四类场景，结果见表 8。
 
-**表 6 基准事件验证结果**
+**表 8 基准事件验证结果**
 
-| 事件 | 计算烈度 | 参考值 | 说明 |
-|---|---|---|---|
-| 墨江 M4.9，震中距 375 km（攀枝花） | 0.0 | 主流平台 0（无感） | 点源，远场截断 |
-| 漾濞 M6.4，震中距 8.6 km | 9.3 | 官方仪器烈度 8.4 | 连续权重+径向包络，偏差在 1σ 内 |
-| 汶川 M8.0→北川 | 9.2 | 宏观烈度 XI | 线源+包络，R_rup≈7 km |
-| 汶川 M8.0→青川 | 6.9 | 宏观烈度 IX | 线源+包络，R_rup≈56 km |
-| 汶川 M8.0→成都 | 6.7 | 宏观烈度 VII | 线源，R_rup≈79 km |
-| 汶川 M8.0→攀枝花 | 3.0 | 无感~微有感 | 线源，R_rup≈359 km |
+| 事件 | 计算烈度 | σ | 参考值 | 说明 |
+|---|---|---|---|---|
+| 墨江 M4.9，震中距 375 km（攀枝花） | 0.0 | 0.57 | 主流平台 0（无感） | 点源，远场 PGA/PGV 双判据截断 |
+| 漾濞 M6.4，震中距 8.6 km | 9.2 | 1.50 | 官方仪器烈度 8.4 | 连续权重+包络，偏差在 1σ 内（近场 σ 触上限） |
+| 深源 M7.3，h=300 km | 2.38 | 0.68 | 应明显低于浅源同震级 | 震源距衰减，深源标记 |
+| 汶川 M8.0→北川 | 8.2 | 1.10 | 宏观烈度 XI | 线源+包络，R_rup≈24 km |
+| 汶川 M8.0→成都 | 7.2 | — | 宏观烈度 VII | 线源，R_rup≈58 km |
 
 ### 3.2 震源模型对比
 
-表 7 对比点源与线源（含包络）对汶川 M8.0 沿破裂带城镇的计算烈度。点源假设下北川仅 5.8（VI 度），与实际宏观烈度 XI 严重不符；线源+包络提升至 9.2，青川由 4.9 提升至 6.9，表明有限断层几何对特大地震烈度估计至关重要。
+表 9 对比点源（w=0，同一分区与场地口径）与线源+包络对汶川 M8.0 沿破裂带城镇的计算烈度。点源假设下北川仅 5.2（VI 度），与实际宏观烈度 XI 严重不符；线源+包络提升至 8.2，青川由 3.8 提升至 6.4，表明有限断层几何对特大地震烈度估计至关重要。
 
-**表 7 汶川 M8.0 点源/线源对比**
+**表 9 汶川 M8.0 点源/线源对比**
 
-| 点位 | 点源 | 线源+包络 | 宏观烈度 |
-|---|---|---|---|
-| 北川 | 5.8 | 9.2 | XI |
-| 青川 | 4.9 | 6.9 | IX |
-| 成都 | 6.8 | 6.7 | VII |
-| 攀枝花 | 2.0 | 3.0 | 无感 |
+| 点位 | 震中距/km | 点源I | 线源I | R_rup/km | 宏观烈度 |
+|---|---:|---:|---:|---:|---|
+| 北川 | 135.8 | 5.2 | 8.2 | 23.9 | XI |
+| 青川 | 246.5 | 3.8 | 6.4 | 76.6 | IX |
+| 成都 | 79.9 | 6.7 | 7.2 | 58.4 | VII |
+| 攀枝花 | 519.4 | 2.1 | 3.9 | 253.7 | 无感~微有感 |
 
-### 3.3 性能
+### 3.3 特大地震断层走向与城市烈度校验
 
-在单核 CPU 上（服务器内存 1 GB）：单点计算平均约 0.02 ms；M8.0 网格（约 2.6 万点，含动态剪枝）约 37 ms；满足单点 <3 ms、数万点网格 <50 ms 的工程指标（表 8）。
+对 GEM 断层库做四轮特大地震校验（土耳其 2023 M7.8 与 M7.5、尼泊尔 2015 M7.8、东日本 2011 M9.0），结果见表 10。加权走向全部落在期望构造区间（PASS），16 个城市校验点 15 个 PASS、1 个 FAIL（博卡拉：同纬度城镇被破裂包络覆盖导致的保守高估，属已知限制）。
 
-**表 8 性能指标**
+**表 10 特大地震 GEM 走向与城市校验**
+
+| 事件 | 加权走向 | 期望区间 | 走向结果 | 城市校验 |
+|---|---|---|---|---|
+| 土耳其 2023 M7.8（EAF） | 60.5° | 35~80° | PASS | 6/6 PASS |
+| 土耳其 2023 M7.5（Sürgü 断裂） | 73.4° | 70~115° | PASS | 3/3 PASS |
+| 尼泊尔 2015 M7.8（MHT） | 81.1° | 70~110° | PASS | 2/3 PASS（博卡拉 FAIL） |
+| 东日本 2011 M9.0（日本海沟） | 10.6° | 0~25° | PASS | 5/5 PASS |
+
+典型城市结果：加济安泰普 8.2（观测 7.5~10.0）、安塔基亚 7.7（8.0~10.5）、埃尔比斯坦 8.4（8.0~10.0）、加德满都 6.9（7.5~9.5）、仙台 6.5（6.0~7.5）、东京 5.9（4.5~6.0）。
+
+### 3.4 实测台站 PGA/PGV 对照库
+
+为量化"预测—实测"偏差并支撑残差标定，建立实测台站对照库（station_obs）：数据来源包括已核实公开文献（汶川卧龙台 957.7 cm/s²/51.7 cm/s；东日本 MYG004 2933 cm/s²；长宁珙县中学 600/12.6；加德满都 KATNP 225.5 cm/s²）与 USGS ShakeMap stationlist 官方产品（东日本 2011 K-NET/KiK-net 1204 站、土耳其 2023 两次事件 337 站、尼泊尔 2015 NEIC 台站），共 7 事件、1490 台站、1555 条记录，其中 PGV 实测样本 1537 条，272 个土耳其台站附带 ShakeMap vs30。对照计算输出 ΔlgPGA=lg(实测)−lg(预测)、ΔlgPGV 与 ΔI，统计 bias/RMSE（表 11）。
+
+**表 11 实测台站残差总览（事件等权平均）**
+
+| 指标 | 样本数 | bias | RMSE |
+|---|---:|---:|---:|
+| ΔlgPGA | 1541 | +0.067 | 0.268 |
+| ΔlgPGV | 1537 | +0.320 | 0.429 |
+| ΔI | 10 | −0.012 | 1.211 |
+
+分事件结论：
+
+（1）**东日本 M9.0（1203 个 PGA 样本）**：ΔlgPGA bias=−0.12、事件内 std=0.75；ΔlgPGV bias=+0.27。软土台站（MYG006、TCGH16、IBR003 等）ΔlgPGA 达 +1.0~+1.5，暴露基岩 GMPE + 线性场地放大对极端软土场地的短板；而整体 PGA 偏差接近零，说明此前小样本（4 条）得到的 +0.625 偏差是抽样假象。
+
+（2）**土耳其 M7.8 / M7.5（75/258 个样本）**：ΔlgPGA bias=−0.13/+0.05，ΔlgPGV bias=+0.48/+0.61。近场 PGV 系统性偏低最为显著（如 3138 台实测 PGV 215 cm/s vs 预测 4.8 cm/s，ΔlgPGV=+1.65）。
+
+（3）**尼泊尔 M7.8**：KATNP 出现双源值（文献 225.5 vs ShakeMap 160.8 cm/s² 与 PGV 107.3 cm/s），记录级差异保留备查；ΔlgPGV bias=+0.57。
+
+（4）**汶川卧龙台**：ΔlgPGA=−0.08、ΔlgPGV=−0.23，近场饱和与线源几何下拟合极佳，验证了 1.2g 饱和的作用。
+
+总体来看，**PGA 事件平均偏差接近零（+0.07），残差以事件内散差（std≈0.5~0.75）为主，主要来自场地效应；PGV 各事件一致为正（+0.27~+0.61），提示 PGV 预测存在系统性偏低**，是下一阶段标定与 ML 残差修正的首要目标。
+
+### 3.5 性能
+
+在单核 CPU 上（服务器内存 1 GB）实测：单点热调用（含 GEM 断层检索、σ 合成、Vs30 查表）平均 0.56 ms；M8.0 汶川网格（5 km 分辨率，动态剪枝后约 1.3 万点）46.5 ms（表 12），满足单点 <3 ms、数万点网格 <50 ms 的工程指标。
+
+**表 12 性能指标**
 
 | 场景 | 实测耗时 | 指标 |
 |---|---|---|
-| 单点 | 0.02 ms | <3 ms |
-| 网格 2.6 万点（M8 汶川，含剪枝） | 37 ms | <50 ms |
-| Vs30 数据库构建（中国区 0.05°，流式） | 8.8 s（一次性） | — |
+| 单点热调用（含断层检索+σ） | 0.56 ms | <3 ms |
+| M8 网格（约 1.3 万点，含剪枝） | 46.5 ms | <50 ms |
+| Vs30 网格构建（一次性） | ~9 s | — |
 
-### 3.4 回归测试
+### 3.6 回归测试
 
-建立历史事件回归测试集（墨江、漾濞、汶川多站点、深源事件、smoothstep 连续性、σ 输出等 10 项），本地与部署环境均全部通过，用于防止后续改动引入回归。
+建立历史事件回归测试集 29 项，覆盖：墨江/漾濞/汶川/深源基准、smoothstep 连续性与端点导数为 0、κ(M) 与破裂长度分类、GEM 多候选概率、机制解匹配容差、方位椭圆/径向兜底、远场 PGV 双判据、多源 σ 分量、概率烈度、降级标记、震级抖动控制、链路日志字段、Vs30 分级回退、台站对照库 schema 与残差统计、预测快照追加等；本地与部署环境均全部通过，防止后续改动引入回归。
 
 ## 4 讨论
 
 ### 4.1 与主流平台口径的一致性
 
-墨江事件的计算结果（0.0）与主流平台一致，说明"国标衰减 + 仪器烈度"管线能够复现"无感"口径；漾濞近场结果与官方仪器烈度偏差小于 1σ。汶川案例表明，若仅采用点源假设，特大地震沿破裂带的烈度将被严重低估，而引入线源与包络后北川、青川等城镇的烈度显著提升，更接近宏观烈度。
+墨江事件的计算结果（0.0）与主流平台一致，说明"国标衰减 + 仪器烈度 + PGV 双判据"管线能够复现"无感"口径；漾濞近场结果与官方仪器烈度偏差小于 1σ。汶川案例表明，若仅采用点源假设，特大地震沿破裂带的烈度将被严重低估，而引入线源与包络后北川、青川等城镇的烈度显著提升，更接近宏观烈度。
 
-### 4.2 局限性
+### 4.2 震源模型的价值与局限
 
-（1）**分区边界**：GB 18306—2015 未公开机器可读的衰减关系分区边界，本文采用近似多边形，实际应用中可通过实测 Vs30 与官方区划资料改进，并支持按监控点配置覆盖。
+GEM 断层库 + 概率加权使走向估计具备物理先验且可解释（加权走向、候选概率均输出至面板），四个特大地震校验全部通过。局限在于：①GEM 走向为断层迹线平均走向，与实际破裂段（如土耳其双主震分属 EAF 与 Sürgü 断层）存在偏差，机制解延迟更新可在数分钟级别修正；②俯冲带专用破裂长度关系（Blaser 等）与中国本土 M-L 关系尚未启用；③概率加权中的滑动速率先验与俯冲逆冲先验为启发式设定，需更多特大地震样本标定。
 
-（2）**仪器烈度与宏观烈度差异**：GB/T 17742—2020 仪器烈度由 PGA/PGV 映射得到，本身难以达到宏观烈度 XI 级别（北川计算值 9.2 低于宏观 XI），宏观烈度还受方向性效应、震源机制与建筑破坏模式影响。本文方法用于预警触发时取"宁过勿漏"原则，不追求复现极端宏观烈度。
+### 4.3 场地效应与 PGV 系统性低估
 
-（3）**震源机制缺失**：速报阶段无断层走向与倾角，本文以包络与径向兜底保守处理；待机制解（如 USGS 震源机制产品）延迟到位后可更新计算，并引入上下盘效应。
+1555 条实测记录的残差分析表明，事件内 PGA 散差（std≈0.5~0.75）与软土台站极端值（ΔlgPGA 达 +1.5）主要由场地效应主导，当前线性对数放大对强震动下的软土非线性衰减无能为力；PGV 各事件一致偏低（+0.27~+0.61）则提示 PGV 衰减标定或 PGV 场地放大不足。这两点共同指向下一阶段的两条技术路线：场地非线性放大（PGA/PGV 随幅值饱和）与基于"预测—实测"残差库的 ML 残差修正（引擎已预留 _ml_residual 钩子）。
 
-（4）**破裂长度标定**：Wells & Coppersmith 公式对中国特大地震偏短（汶川实测地表破裂约 240 km，公式约 190 km），2 倍包络部分补偿了这一缺口；中国本土 M-L 关系及俯冲带专用关系（如 Blaser et al.，2010）有待进一步引入。
+### 4.4 工程化稳定性
 
-（5）**经验修正项**：高频介质吸收项（-D·Rhyp）与机器学习残差修正受限于实测强震数据积累，暂以默认关闭/零残差处理，待"预测-实测"对照数据库建立后标定。
+震级抖动控制、分区边界缓冲混合、Vs30 分级回退、深源连续过渡、远场双判据与降级策略共同构成稳定性保障：震级小幅波动不再引起烈度跳变，边界附近不再阶跃，数据依赖缺失时明确降级并标记，计算链路全量日志可复盘。实测热调用 0.56 ms 说明多层修正未牺牲实时性。
 
-### 4.3 未来工作
+### 4.5 局限性
 
-后续将：①构建构造区断层库并引入俯冲带（界面/板内）专用破裂标定与倾角（R_jb/R_rup）计算，用日本强震历史事件校验；②替换为中国实测钻孔约束 Vs30 网格；③输出加速度反应谱（俞言祥等，2006 周期系数）与场地类别国标映射；④建立烈度速报实测回路，为机器学习残差与 σ 标定提供数据基础。
+（1）**分区边界**：GB 18306—2015 未公开机器可读的衰减分区边界，本文采用近似多边形，实际应用中可通过官方区划资料与实测 Vs30 改进，并支持按监控点配置覆盖。
+
+（2）**仪器烈度与宏观烈度差异**：GB/T 17742—2020 仪器烈度由 PGA/PGV 映射得到，本身难以达到宏观烈度 XI 级别（北川计算值 8.2 低于宏观 XI），宏观烈度还受方向性效应、震源机制与建筑破坏模式影响。本文方法用于预警触发时取"宁过勿漏"原则，不追求复现极端宏观烈度。
+
+（3）**样本区域不平衡**：实测对照库以日本与土耳其为主，中国强震台网数据受公开性限制仅 4 条文献记录，区域标定需继续补充；博卡拉一类同纬度城镇被包络覆盖导致的保守高估仍待方向性/上下盘修正。
+
+（4）**经验修正项**：高频介质吸收项（-D·Rhyp）与 ML 残差修正受限于实测数据积累，暂以默认关闭/零残差处理，待残差库扩充后标定。
+
+### 4.6 未来工作
+
+后续将：①按残差统计标定 PGV 系数与场地非线性放大，接入 ML 残差修正（特征：M、R_hyp、Vs30、深度）；②启用俯冲带专用破裂长度关系与中国本土 M-L 关系；③扩充中国强震台网实测样本，平衡区域样本；④引入方向性效应与上下盘效应，缓解博卡拉式高估；⑤输出加速度反应谱与场地类别国标映射。
 
 ## 5 结论
 
 （1）以 GB 18306—2015 四分区衰减为物理先验、以 GB/T 17742—2020 为映射标准的烈度估算管线，能够复现主流平台"远场无感"口径（墨江 M4.9@375 km → 0），近场结果与官方仪器烈度偏差在 1σ 内。
 
-（2）点源—线源连续过渡 + 破裂包络显著改善了特大地震沿破裂带的烈度估计（汶川北川 5.8→9.2、青川 4.9→6.9），同时避免固定阈值切换造成的烈度场突变。
+（2）GEM 全球活动断层库多候选概率加权 + 震级相关包络 κ(M) + smoothstep 点源—线源连续过渡，显著改善了特大地震沿破裂带的烈度估计（汶川北川 5.2→8.2、青川 3.8→6.4），四个特大地震走向校验全部通过，同时避免了固定阈值切换造成的烈度场突变。
 
-（3）工程化设计（Vs30 流式建库、动态剪枝、NumPy 向量化、σ 输出、历史回归测试）使系统在 1 GB 内存服务器上满足单点 <3 ms、数万点网格 <50 ms 的实时性要求。
+（3）多源 σ 合成与超越概率输出使不确定度可解释、可审计；实测台站对照库（1555 条）给出的 PGA 事件平均偏差 +0.07 与 PGV 系统性偏低 +0.32，为后续标定提供了量化依据。
 
-（4）方法的主要局限在于分区边界近似、仪器/宏观烈度差异与速报阶段震源机制缺失，可通过构造区断层库、实测 Vs30 与"预测-实测"数据回路逐步改进。
+（4）工程化设计（Vs30 分级回退、动态剪枝、NumPy 向量化、震级抖动控制、分区边界混合、降级策略、链路日志）使系统在 1 GB 内存服务器上满足单点 <3 ms、数万点网格 <50 ms 的实时性要求。
+
+（5）方法的主要局限在于分区边界近似、仪器/宏观烈度差异、样本区域不平衡与速报阶段震源机制缺失，可通过实测数据回馈、场地非线性与 ML 残差修正逐步改进。
 
 ## 参考文献
 
@@ -253,12 +391,24 @@ $$R_{\mathrm{att}} = \sqrt{R_{\mathrm{eff}}^2 + h^2}, \quad h > 70\ \mathrm{km} 
 
 [6] BLASER L, KRÜGER F, OHRNBERGER M, et al. Scaling relations for earthquake rupture properties and magnitude[J]. Geophysical Journal International, 2010, 182(1): 48-66.
 
-[7] WALD D J, ALLEN T I. Topographic slope as a proxy for seismic site conditions and amplification[J]. Bulletin of the Seismological Society of America, 2007, 97(5): 1379-1395.
+[7] STYRON R, PAGANI M. The GEM Global Active Faults Database[J]. Earthquake Spectra, 2020, 36(1_suppl): 160-180.
 
-[8] HEATH D C, WALD D J, WORDEN C B, et al. A global hybrid VS30 map with a topographic-slope-based default and regional map insets[J]. Earthquake Spectra, 2020, 36(3): 1570-1584.
+[8] WALD D J, ALLEN T I. Topographic slope as a proxy for seismic site conditions and amplification[J]. Bulletin of the Seismological Society of America, 2007, 97(5): 1379-1395.
 
-[9] BORCHERDT R D. Estimates of site-dependent response spectra for design (methodology and justification)[J]. Earthquake Spectra, 1994, 10(4): 617-653.
+[9] HEATH D C, WALD D J, WORDEN C B, et al. A global hybrid VS30 map with a topographic-slope-based default and regional map insets[J]. Earthquake Spectra, 2020, 36(3): 1570-1584.
 
-[10] 明小娜, 崔建文, 杨建强, 等. 2021 年云南漾濞 MS6.4 地震仪器地震烈度与宏观地震烈度对比分析[J]. 地震研究, 2021, 44(3).
+[10] BORCHERDT R D. Estimates of site-dependent response spectra for design (methodology and justification)[J]. Earthquake Spectra, 1994, 10(4): 617-653.
 
-[11] United States Geological Survey. Vs30 models and data[EB/OL]. (2022-09-28). https://earthquake.usgs.gov/data/vs30/.
+[11] 明小娜, 崔建文, 杨建强, 等. 2021 年云南漾濞 MS6.4 地震仪器地震烈度与宏观地震烈度对比分析[J]. 地震研究, 2021, 44(3).
+
+[12] AOI S, KUNUGI T, SUZUKI W, et al. Strong motion characteristics of the 2011 Tohoku-Oki earthquake[J]. Zisin (Journal of the Seismological Society of Japan), 2012, 64(3): 169-180.
+
+[13] LI X, ZHOU Z, HUANG M, et al. Preliminary analysis of strong-motion recordings from the magnitude 8.0 Wenchuan, China, earthquake[J]. Bulletin of the Seismological Society of America, 2010, 100(5B): 2394-2403. (USGS Publ. 70000193)
+
+[14] 尼泊尔 2015 年 MS8.1 地震加德满都台站（KATNP）强震动记录[J]. 地球物理学报, 2017. doi:10.6038/cjg20170914.
+
+[15] United States Geological Survey. Vs30 models and data[EB/OL]. (2022-09-28). https://earthquake.usgs.gov/data/vs30/.
+
+[16] United States Geological Survey. ShakeMap stationlist products（东日本 2011 / 尼泊尔 2015 / 土耳其 2023 实测台站数据）[DB/OL]. https://earthquake.usgs.gov/.
+
+[17] China Mainland VS30 NewSCK 30arcsec Ver2024（实测钻孔约束 30 弧秒 Vs30 数据集, 2024）[DB].
