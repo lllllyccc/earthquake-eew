@@ -6,13 +6,13 @@
 
 ## 摘要
 
-地震预警系统中，烈度是用户判断灾害程度的核心指标，但不同平台对同一地震给出的烈度往往差异显著，其根源在于衰减模型、震源处理、场地校正与不确定度表达的口径不一致。本文提出一套面向工程应用的地震预警烈度估算方法：以现行国家标准 GB 18306—2015《中国地震动参数区划图》四分区地震动衰减关系为物理先验，采用"点源—线源"smoothstep 连续过渡的震源几何模型；断层几何取自 GEM 全球活动断层库（2603 条折线），按距离似然、滑移率与俯冲逆冲先验对多候选做概率加权，并逐候选计算地震动、在对数域混合（lgY_mix=ΣpᵢlgYᵢ，叠加最坏候选保守约束）；USGS 震源机制解延迟更新（50 km/10 min/0.5 级容差）采用高权重融合并输出走向冲突标记，配套方位不确定度椭圆兜底；场地效应采用 Vs30 四级回退与 PGA/PGV 独立放大（实测钻孔约束 2024 版 → 全球混合模型 → 地貌代理 → 默认基岩）；配套深源连续过渡修正、震级更新抖动控制、分区边界 40 km 缓冲混合、远场 PGA/PGV 双判据截断与近场 1.2g 饱和；最终按 GB/T 17742—2020 映射为仪器烈度，并以一阶误差传播合成多源标准差 σ 与超越概率 P(I≥T)。验证表明：墨江 M4.9 远场 375 km 处烈度为 0（与主流平台一致）；漾濞 M6.4 近场 8.6 km 计算烈度 8.7（官方仪器烈度 8.4）；汶川 M8.0 引入线源包络后北川烈度由点源的 5.2 提升至 8.1、青川由 3.8 提升至 6.6；土耳其 2023（两次）、尼泊尔 2015、东日本 2011 四个特大地震的 GEM 加权走向全部通过构造校验，16 个城市 15 个通过（博卡拉为已知保守高估）；基于 1490 个实测台站、1555 条 PGA/PGV 记录的残差对照表明，PGA 事件平均对数偏差 +0.04、PGV 系统性偏低 +0.20（引入区域×距离分段修正后），主要误差源为场地效应与中远场路径。系统单点热调用 0.47 ms、M8 网格（约 1.3 万点，warm）14.6 ms，满足地震预警实时性要求。
+地震预警系统中，烈度是用户判断灾害程度的核心指标，但不同平台对同一地震给出的烈度往往差异显著，其根源在于衰减模型、震源处理、场地校正与不确定度表达的口径不一致。本文提出一套面向工程应用的地震预警烈度估算方法：以现行国家标准 GB 18306—2015《中国地震动参数区划图》四分区地震动衰减关系为物理先验，采用"点源—线源"smoothstep 连续过渡的震源几何模型；断层几何取自 GEM 全球活动断层库（2603 条折线），按距离似然、滑移率与俯冲逆冲先验对多候选做概率加权，并逐候选计算地震动、在对数域混合（lgY_mix=ΣpᵢlgYᵢ，叠加最坏候选保守约束）；USGS 震源机制解延迟更新（50 km/10 min/0.5 级容差）采用高权重融合并输出走向冲突标记，配套方位不确定度椭圆兜底；场地效应采用 Vs30 四级回退与 PGA/PGV 独立放大（实测钻孔约束 2024 版 → 全球混合模型 → 地貌代理 → 默认基岩）；配套深源连续过渡修正、震级更新抖动控制、分区边界 40 km 缓冲混合、远场 PGA/PGV 双判据截断与近场 1.2g 饱和；最终按 GB/T 17742—2020 映射为仪器烈度，并以一阶误差传播合成多源标准差 σ 与超越概率 P(I≥T)。验证表明：墨江 M4.9 远场 375 km 处烈度为 0（与主流平台一致）；漾濞 M6.4 近场 8.6 km 计算烈度 8.7（官方仪器烈度 8.4）；汶川 M8.0 引入线源包络后北川烈度由点源的 5.2 提升至 8.1、青川由 3.8 提升至 6.6；土耳其 2023（两次）、尼泊尔 2015、东日本 2011 四个特大地震的 GEM 加权走向全部通过构造校验，16 个城市 15 个通过（博卡拉为已知保守高估）；基于 1490 个实测台站、1555 条 PGA/PGV 记录的残差对照表明，PGA 事件平均对数偏差 +0.04、PGV 系统性偏低 +0.21（区域×距离残差模型修正后），主要误差源为场地效应与中远场路径。系统单点热调用 0.47 ms、M8 网格（约 1.3 万点，warm）14.6 ms，满足地震预警实时性要求。
 
 **关键词**：地震预警；仪器烈度；有限断层；活动断层库；概率加权；场地效应；不确定度合成；GB/T 17742—2020
 
 ## Abstract
 
-Intensity is the core indicator for users to perceive earthquake damage in an early warning system, yet different platforms often report inconsistent intensities for the same event due to divergent attenuation models, source treatments, site corrections, and uncertainty representations. This paper proposes an engineering-oriented instrumental-intensity estimation method for earthquake early warning. It adopts the four-zone ground-motion attenuation relations of the Chinese national standard GB 18306—2015 as the physical prior and introduces a point-source to line-source continuous transition model based on the smoothstep weighting function. Fault geometry is taken from the GEM Global Active Faults Database (2,603 polyline segments) with probabilistic weighting over multiple candidates using distance likelihood, slip-rate prior, and a subduction-thrust prior for large events; per-candidate ground motions are mixed in log space with a conservative worst-case bound; delayed USGS focal-mechanism updates (tolerances: 50 km / 10 min / 0.5 magnitude) are fused at high weight with source-conflict flags, alongside an azimuth-uncertainty ellipse fallback. Site effects are handled by a four-level Vs30 fallback chain (borehole-constrained 2024 model, global hybrid model, geomorphology proxy, and default bedrock). The pipeline further includes continuous deep-event correction, magnitude-update jitter control, a 40 km zone-boundary blending buffer, dual PGA/PGV far-field truncation, and a near-field 1.2g saturation cap. Ground motions are finally mapped to instrumental intensity following GB/T 17742—2020, with a first-order error-propagation total standard deviation σ and exceedance probabilities P(I≥T). Validation shows that the intensity of the Mojiang M4.9 event at 375 km is 0, consistent with mainstream platforms; the near-field (8.6 km) intensity of the Yangbi M6.4 event is 8.7 versus the officially reported 8.4; for the 2008 Wenchuan M8.0 earthquake, the line-source envelope raises the estimated intensity at Beichuan from 5.2 (point source) to 8.1 and at Qingchuan from 3.8 to 6.6. Weighted strikes from the GEM database pass tectonic checks for four great earthquakes (Turkey 2023×2, Nepal 2015, Tohoku 2011), and 15 of 16 city checks pass. Residual analysis on 1,555 PGA/PGV records from 1,490 stations yields an event-averaged log-PGA bias of +0.04 and a systematic PGV underestimation of +0.20 after a region/distance segmented correction, with site effects and mid-to-far-field path as the dominant error sources. The system costs 0.47 ms per point (warm) and 14.6 ms for an M8 grid of about 13,000 points (warm), meeting real-time early-warning requirements.
+Intensity is the core indicator for users to perceive earthquake damage in an early warning system, yet different platforms often report inconsistent intensities for the same event due to divergent attenuation models, source treatments, site corrections, and uncertainty representations. This paper proposes an engineering-oriented instrumental-intensity estimation method for earthquake early warning. It adopts the four-zone ground-motion attenuation relations of the Chinese national standard GB 18306—2015 as the physical prior and introduces a point-source to line-source continuous transition model based on the smoothstep weighting function. Fault geometry is taken from the GEM Global Active Faults Database (2,603 polyline segments) with probabilistic weighting over multiple candidates using distance likelihood, slip-rate prior, and a subduction-thrust prior for large events; per-candidate ground motions are mixed in log space with a conservative worst-case bound; delayed USGS focal-mechanism updates (tolerances: 50 km / 10 min / 0.5 magnitude) are fused at high weight with source-conflict flags, alongside an azimuth-uncertainty ellipse fallback. Site effects are handled by a four-level Vs30 fallback chain (borehole-constrained 2024 model, global hybrid model, geomorphology proxy, and default bedrock). The pipeline further includes continuous deep-event correction, magnitude-update jitter control, a 40 km zone-boundary blending buffer, dual PGA/PGV far-field truncation, and a near-field 1.2g saturation cap. Ground motions are finally mapped to instrumental intensity following GB/T 17742—2020, with a first-order error-propagation total standard deviation σ and exceedance probabilities P(I≥T). Validation shows that the intensity of the Mojiang M4.9 event at 375 km is 0, consistent with mainstream platforms; the near-field (8.6 km) intensity of the Yangbi M6.4 event is 8.7 versus the officially reported 8.4; for the 2008 Wenchuan M8.0 earthquake, the line-source envelope raises the estimated intensity at Beichuan from 5.2 (point source) to 8.1 and at Qingchuan from 3.8 to 6.6. Weighted strikes from the GEM database pass tectonic checks for four great earthquakes (Turkey 2023×2, Nepal 2015, Tohoku 2011), and 15 of 16 city checks pass. Residual analysis on 1,555 PGA/PGV records from 1,490 stations yields an event-averaged log-PGA bias of +0.04 and a systematic PGV underestimation of +0.21 after a region/distance residual-model correction, with site effects and mid-to-far-field path as the dominant error sources. The system costs 0.47 ms per point (warm) and 14.6 ms for an M8 grid of about 13,000 points (warm), meeting real-time early-warning requirements.
 
 **Keywords**: earthquake early warning; instrumental intensity; finite fault; active fault database; probabilistic weighting; site effect; uncertainty propagation; GB/T 17742—2020
 
@@ -189,7 +189,11 @@ $$R_{\mathrm{rup}} = \max(0,\; R - L_{\mathrm{env}}/2) \qquad (15)$$
 
 PGV 独立放大系数（EEW_PGV_SITE_AMP 可配置关闭）初值取自速度型地震动对软土更敏感的观测经验，待实测残差标定后修订；PGA 与 PGV 分别作用于衰减输出，避免速度型地震动放大不足。
 
-**PGV 分段残差修正**：基于实测残差分解（§3.4），对 PGV 施加区域×距离分段对数修正 δ_PGV（表 6a），消除日本/土耳其中远场的系统性低估。近场段（R_eff<60 km）受线源几何假象主导不做上调；深源事件（h≥60 km）不适用；中国/尼泊尔样本不足修正量为 0。修正量可整体缩放（EEW_PGV_CORR_SCALE）或关闭（EEW_PGV_CORR=0）。
+**PGV 残差模型修正**：基于实测残差分解（§3.4），用 1325 条 R≥100 km 的日本/土耳其残差拟合独立 PGV 残差模型（工具 `tools/fit_pgv_model.py`，报告 `reports/pgv-model-fit-2026-08-02.md`）：
+
+$$\delta = \mathrm{intercept} + \alpha_{\mathrm{JP}}\cdot\mathrm{JP} + \alpha_{\mathrm{TR}}\cdot\mathrm{TR} + \beta\cdot\max(0,\lg\tfrac{R_{\mathrm{eff}}}{100}) + \gamma\cdot\lg\tfrac{V_{s30}}{500}$$
+
+系数：intercept=+0.146、α_JP=−0.103、α_TR=+0.248、β=+0.228、γ=−0.134（γ 的 t 值 −0.84，不显著，说明 PGV 低估并非场地驱动）。应用时乘以半修正系数 0.5（防过冲，留一事件 CV 显示全量修正会平均过冲 −0.16）。约束与表 6a 查表模式（EEW_PGV_CORR_MODE=table 时的回退/对照）一致：R_eff<100 km 不上调、深源（h≥60 km）不适用、中国/尼泊尔修正量为 0。
 
 **表 6a PGV 对数分段修正 δ（默认半修正量）**
 
@@ -322,12 +326,12 @@ $$P(I \ge T) = 1 - \Phi\Big(\frac{T-I}{\sigma_I}\Big) \qquad (20)$$
 | 指标 | 样本数 | bias | RMSE |
 |---|---:|---:|---:|
 | ΔlgPGA | 1541 | +0.041 | 0.273 |
-| ΔlgPGV | 1537 | +0.195 | 0.314 |
-| ΔI | 10 | −0.056 | 1.196 |
+| ΔlgPGV | 1537 | +0.211 | 0.319 |
+| ΔI | 10 | −0.044 | 1.194 |
 
 分事件结论：
 
-（1）**东日本 M9.0（1203 个 PGA 样本）**：ΔlgPGA bias=−0.17、事件内 std=0.73；ΔlgPGV bias=+0.05（分段修正后）。软土台站（MYG006、TCGH16、IBR003 等）ΔlgPGA 达 +1.0~+1.5，暴露基岩 GMPE + 线性场地放大对极端软土场地的短板；而整体 PGA 偏差接近零，说明此前小样本（4 条）得到的 +0.625 偏差是抽样假象。
+（1）**东日本 M9.0（1203 个 PGA 样本）**：ΔlgPGA bias=−0.17、事件内 std=0.73；ΔlgPGV bias=+0.15（残差模型修正后）。软土台站（MYG006、TCGH16、IBR003 等）ΔlgPGA 达 +1.0~+1.5，暴露基岩 GMPE + 线性场地放大对极端软土场地的短板；而整体 PGA 偏差接近零，说明此前小样本（4 条）得到的 +0.625 偏差是抽样假象。
 
 （2）**土耳其 M7.8 / M7.5（75/258 个样本）**：ΔlgPGA bias=−0.16/+0.02，ΔlgPGV bias=+0.11/+0.26（分段修正后）。中距离 PGV 低估最为显著（如 3138 台 R_eff≈101 km，实测 PGV 215 cm/s vs 预测 5.7 cm/s，ΔlgPGV=+1.58）。
 
@@ -337,7 +341,7 @@ $$P(I \ge T) = 1 - \Phi\Big(\frac{T-I}{\sigma_I}\Big) \qquad (20)$$
 
 总体来看，**PGA 事件平均偏差接近零（+0.04），残差以事件内散差（std≈0.5~0.75）为主，主要来自场地效应；PGV 事件平均偏差经分段修正后收窄至 +0.20（修正前 +0.28）**，残余偏差提示 PGV 标定仍需继续，ML 残差修正仍是下一阶段目标。
 
-对 1537 条 PGV 残差按距离与区域分解（工具 `tools/analyze_pgv_residual.py`，报告 `reports/pgv-residual-2026-08-02.md`）显示：偏差**并非全局常数**——修正前按 R_eff 分段，<60 km 段平均 −0.69（高估，其中海沟迹线附近台站 r_used≈0 属线源几何假象）、60~100 km 接近零、100~400 km 为 +0.29~+0.46（低估）；按区域，土耳其 +0.54 明显高于日本 +0.21，中国样本仅 2 条。典型反例是土耳其 M7.5 的 3138 台站（R_eff≈101 km，实测 PGV 215 vs 预测 5.7 cm/s，ΔlgPGV=+1.58）——它属于**中距离低估**而非近场；真正近场（R_eff<30 km）台站预测反而偏高（如 4618 台预测 40 vs 实测 16 cm/s，ΔlgPGV=−0.41）。基于该分解，本文落地了**区域×距离分段半修正**（表 6a，日本/土耳其 100 km 以上中远场按残差一半上调，近场与深源不上调）：修正后总样本中位数降至 +0.18、事件平均偏差 +0.195、日本 +0.05/土耳其 +0.37，特大地震城市校验无新增越界（东京从全修正的 7.2 回落到 6.9，说明半修正避免了过冲）；中国区域因样本不足保持修正量 0，待强震台网样本扩充后标定。
+对 1537 条 PGV 残差按距离与区域分解（工具 `tools/analyze_pgv_residual.py`，报告 `reports/pgv-residual-2026-08-02.md`）显示：偏差**并非全局常数**——修正前按 R_eff 分段，<60 km 段平均 −0.69（高估，其中海沟迹线附近台站 r_used≈0 属线源几何假象）、60~100 km 接近零、100~400 km 为 +0.29~+0.46（低估）；按区域，土耳其 +0.54 明显高于日本 +0.21，中国样本仅 2 条。典型反例是土耳其 M7.5 的 3138 台站（R_eff≈101 km，实测 PGV 215 vs 预测 5.7 cm/s，ΔlgPGV=+1.58）——它属于**中距离低估**而非近场；真正近场（R_eff<30 km）台站预测反而偏高（如 4618 台预测 40 vs 实测 16 cm/s，ΔlgPGV=−0.41）。基于该分解，本文落地了**区域×距离分段半修正**（表 6a，日本/土耳其 100 km 以上中远场按残差一半上调，近场与深源不上调）：修正后总样本中位数 +0.28、事件平均偏差 +0.211、日本 +0.15/土耳其 +0.37，特大地震城市校验无新增越界（东京 6.32 PASS，说明半修正避免了过冲）；中国区域因样本不足保持修正量 0，待强震台网样本扩充后标定。
 
 ### 3.5 性能
 
@@ -353,7 +357,7 @@ $$P(I \ge T) = 1 - \Phi\Big(\frac{T-I}{\sigma_I}\Big) \qquad (20)$$
 
 ### 3.6 回归测试
 
-建立历史事件回归测试集 37 项，覆盖：墨江/漾濞/汶川/深源基准、smoothstep 连续性与端点导数为 0、κ(M) 与破裂长度分类、GEM 多候选概率与逐候选地震动混合、候选离散度 σ_source、PGV 独立场地放大与区域分段修正、σ_M/σ_R 报次动态化、机制解高权重融合与走向冲突标记、饱和模式消融（clamp/tanh）、σ_att 传播口径、方位椭圆/径向兜底、远场 PGV 双判据与有感概率、多源 σ 分量、概率烈度、降级标记、震级抖动控制、链路日志字段、Vs30 分级回退、台站对照库 schema 与残差统计、预测快照追加等；本地与部署环境均全部通过，防止后续改动引入回归。
+建立历史事件回归测试集 37 项，覆盖：墨江/漾濞/汶川/深源基准、smoothstep 连续性与端点导数为 0、κ(M) 与破裂长度分类、GEM 多候选概率与逐候选地震动混合、候选离散度 σ_source、PGV 独立场地放大与残差模型修正（table/model 双模式）、σ_M/σ_R 报次动态化、机制解高权重融合与走向冲突标记、饱和模式消融（clamp/tanh）、σ_att 传播口径、方位椭圆/径向兜底、远场 PGV 双判据与有感概率、多源 σ 分量、概率烈度、降级标记、震级抖动控制、链路日志字段、Vs30 分级回退、台站对照库 schema 与残差统计、预测快照追加等；本地与部署环境均全部通过，防止后续改动引入回归。
 
 ## 4 讨论
 
@@ -367,7 +371,7 @@ GEM 断层库 + 概率加权使走向估计具备物理先验且可解释（加�
 
 ### 4.3 场地效应与 PGV 系统性低估
 
-1555 条实测记录的残差分析表明，事件内 PGA 散差（std≈0.5~0.75）与软土台站极端值（ΔlgPGA 达 +1.5）主要由场地效应主导，当前线性对数放大对强震动下的软土非线性衰减无能为力；PGV 各事件修正前一致偏低（+0.20~+0.57）提示 PGV 衰减标定不足——引入 PGA/PGV 独立场地放大、逐候选地震动混合与区域×距离分段修正后，PGV 事件平均偏差已从 +0.32 收敛至 +0.20，且分解显示低估集中在中远场（100~400 km）而非近场。这两点共同指向下一阶段的两条技术路线：场地非线性放大（PGA/PGV 随幅值饱和）与基于"预测—实测"残差库的 ML 残差修正（引擎已预留 _ml_residual 钩子）。
+1555 条实测记录的残差分析表明，事件内 PGA 散差（std≈0.5~0.75）与软土台站极端值（ΔlgPGA 达 +1.5）主要由场地效应主导，当前线性对数放大对强震动下的软土非线性衰减无能为力；PGV 各事件修正前一致偏低（+0.20~+0.57）提示 PGV 衰减标定不足——引入 PGA/PGV 独立场地放大、逐候选地震动混合与区域×距离残差模型修正后，PGV 事件平均偏差已从 +0.32 收敛至 +0.21，且分解显示低估集中在中远场（100~400 km）而非近场。这两点共同指向下一阶段的两条技术路线：场地非线性放大（PGA/PGV 随幅值饱和）与基于"预测—实测"残差库的 ML 残差修正（引擎已预留 _ml_residual 钩子）。
 
 ### 4.4 工程化稳定性
 
@@ -393,7 +397,7 @@ GEM 断层库 + 概率加权使走向估计具备物理先验且可解释（加�
 
 （2）GEM 全球活动断层库多候选概率加权（逐候选地震动对数域混合 + 最坏候选保守约束） + 震级相关包络 κ(M) + smoothstep 点源—线源连续过渡，显著改善了特大地震沿破裂带的烈度估计（汶川北川 5.2→8.1、青川 3.8→6.6），四个特大地震走向校验全部通过，同时避免了固定阈值切换造成的烈度场突变。
 
-（3）多源 σ 合成（σ_M/σ_R 按报次动态化、σ_source 含候选离散度）与超越概率输出使不确定度可解释、可审计；实测台站对照库（1555 条）给出的 PGA 事件平均偏差 +0.04 与 PGV 系统性偏低 +0.20（分段修正后），为后续标定提供了量化依据。
+（3）多源 σ 合成（σ_M/σ_R 按报次动态化、σ_source 含候选离散度）与超越概率输出使不确定度可解释、可审计；实测台站对照库（1555 条）给出的 PGA 事件平均偏差 +0.04 与 PGV 系统性偏低 +0.21（残差模型修正后），为后续标定提供了量化依据。
 
 （4）工程化设计（Vs30 分级回退、动态剪枝、NumPy 向量化、震级抖动控制、分区边界混合、降级策略、链路日志）使系统在 1 GB 内存服务器上满足单点 <3 ms、数万点网格 <50 ms 的实时性要求。
 

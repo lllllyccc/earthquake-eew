@@ -41,6 +41,7 @@
   "R_SIGMA_EARLY_ADD": 5.0,
   "PGV_CORR": 1,
   "PGV_CORR_SCALE": 1.0,
+  "PGV_CORR_MODE": "model",
   "MECH_FUSION_P": 0.7,
   "MECH_CONFLICT_DEG": 30.0,
   "PGA_SAT_MODE": "clamp",

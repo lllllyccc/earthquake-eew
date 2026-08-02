@@ -78,6 +78,10 @@ SOURCE_MIX_CONSERVATIVE = float(os.environ.get("EEW_SOURCE_MIX_CONSERVATIVE", "0
 # β=1 纯概率期望；β=0.4 默认偏保守（40% 期望 + 60% 最坏候选），兼顾"宁过勿漏"。
 PGV_CORR = float(os.environ.get("EEW_PGV_CORR", "1"))          # 是否启用 PGV 分段残差修正
 PGV_CORR_SCALE = float(os.environ.get("EEW_PGV_CORR_SCALE", "1.0"))  # 修正量整体缩放（0=关）
+PGV_CORR_MODE = os.environ.get("EEW_PGV_CORR_MODE", "model")   # table(查表)|model(残差模型)|off
+PGV_MODEL_PATH = os.environ.get("EEW_PGV_MODEL_PATH",
+                                os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                             "data", "pgv_residual_model.json"))
 # PGV 对数残差分段修正 δ(R_eff)，来自实测台站残差分解（reports/pgv-residual-2026-08-02.md）：
 # 近场段（<60km）为线源几何假象主导，不做上调；中国/尼泊尔样本不足，修正量为 0。
 # 格式: {区域: [(r_lo, r_hi, δ), ...]}
@@ -187,6 +191,7 @@ _ENGINE_CFG = {
     "SOURCE_MIX_CONSERVATIVE": ("SOURCE_MIX_CONSERVATIVE", "EEW_SOURCE_MIX_CONSERVATIVE"),
     "PGV_CORR": ("PGV_CORR", "EEW_PGV_CORR"),
     "PGV_CORR_SCALE": ("PGV_CORR_SCALE", "EEW_PGV_CORR_SCALE"),
+    "PGV_CORR_MODE": ("PGV_CORR_MODE", "EEW_PGV_CORR_MODE"),
     "MECH_FUSION_P": ("MECH_FUSION_P", "EEW_MECH_FUSION_P"),
     "MECH_CONFLICT_DEG": ("MECH_CONFLICT_DEG", "EEW_MECH_CONFLICT_DEG"),
     "PGA_SAT_MODE": ("PGA_SAT_MODE", "EEW_PGA_SAT_MODE"),
@@ -210,7 +215,7 @@ def apply_config(cfg=None):
         if env in os.environ:
             continue
         if key in cfg:
-            if gname in ("PGA_SAT_MODE", "SIGMA_ATT_MODE"):
+            if gname in ("PGA_SAT_MODE", "SIGMA_ATT_MODE", "PGV_CORR_MODE"):
                 globals()[gname] = str(cfg[key])
                 continue
             try:
@@ -1299,20 +1304,92 @@ def event_region(lat, lng):
     return "other"
 
 
-def pgv_correction(region, r_eff_km, depth=0.0):
-    """PGV 对数域分段残差修正 δ：δ>0 表示预测偏低需上调 PGV。
-    近场段（<60km）受线源几何假象主导不做上调；深源事件（>=60km）不适用；
-    中国/尼泊尔样本不足修正量为 0；未启用（EEW_PGV_CORR=0）时返回 0。"""
+_pgv_model = None
+
+
+def _load_pgv_model():
+    """加载 data/pgv_residual_model.json（fit_pgv_model.py 产物）；失败返回 None。"""
+    global _pgv_model
+    if _pgv_model is not None:
+        return _pgv_model
+    if not os.path.exists(PGV_MODEL_PATH):
+        return None
+    try:
+        with open(PGV_MODEL_PATH, "r", encoding="utf-8") as f:
+            _pgv_model = json.load(f)
+    except Exception:
+        _pgv_model = None
+    return _pgv_model
+
+
+def pgv_correction(region, r_eff_km, depth=0.0, vs30=500.0):
+    """PGV 对数域残差修正 δ（单点）：δ>0 表示预测偏低需上调 PGV。
+    模式：model=OLS 残差模型（data/pgv_residual_model.json，缺失时回退查表）；
+    table=区域×距离分段查表。近场段（<gate）受线源几何假象主导不做上调；
+    深源事件（h>=60km）不适用；中国/尼泊尔等样本不足区域修正量为 0。"""
     if not PGV_CORR or float(depth) >= 60.0:
+        return 0.0
+    mode = PGV_CORR_MODE
+    r = float(r_eff_km)
+    if mode == "model":
+        m = _load_pgv_model()
+        if not m:
+            mode = "table"
+        else:
+            if region not in ("JP", "TR"):
+                return 0.0
+            gate = float(m.get("gate_km", 100.0))
+            if r < gate:
+                return 0.0
+            c = m["coef"]
+            d = float(c.get("intercept", 0.0))
+            d += float(c.get("JP", 0.0)) if region == "JP" else float(c.get("TR", 0.0))
+            d += float(c.get("L(log10 R/100)", 0.0)) * max(0.0, math.log10(max(r, 10.0) / gate))
+            d += float(c.get("S(log10 Vs30/500)", 0.0)) * math.log10(max(float(vs30), 80.0) / 500.0)
+            return d * PGV_CORR_SCALE * float(m.get("scale_default", 1.0))
+    if mode == "off":
         return 0.0
     table = PGV_CORR_TABLE.get(region)
     if not table:
         return 0.0
-    r = float(r_eff_km)
     for r_lo, r_hi, d in table:
         if r_lo <= r < r_hi:
             return d * PGV_CORR_SCALE
     return 0.0
+
+
+def pgv_correction_vec(region, r_eff_arr, vs30s, depth=0.0):
+    """网格向量化 PGV 残差修正（与 pgv_correction 相同口径）。"""
+    import numpy as np
+    out = np.zeros(np.asarray(r_eff_arr).shape, dtype=np.float64)
+    if not PGV_CORR or float(depth) >= 60.0:
+        return out
+    mode = PGV_CORR_MODE
+    if mode == "model":
+        m = _load_pgv_model()
+        if m and region in ("JP", "TR"):
+            gate = float(m.get("gate_km", 100.0))
+            c = m["coef"]
+            r = np.maximum(np.asarray(r_eff_arr, dtype=np.float64), 10.0)
+            l = np.maximum(0.0, np.log10(r / gate))
+            s = np.log10(np.maximum(np.asarray(vs30s, dtype=np.float64), 80.0) / 500.0)
+            d = float(c.get("intercept", 0.0))
+            d += float(c.get("JP", 0.0)) if region == "JP" else float(c.get("TR", 0.0))
+            out = d + float(c.get("L(log10 R/100)", 0.0)) * l \
+                + float(c.get("S(log10 Vs30/500)", 0.0)) * s
+            out = np.where(np.asarray(r_eff_arr) < gate, 0.0, out)
+            out = out * PGV_CORR_SCALE * float(m.get("scale_default", 1.0))
+            return out
+        mode = "table"
+    if mode == "off":
+        return out
+    table = PGV_CORR_TABLE.get(region)
+    if table:
+        edges = [r_hi for _r_lo, r_hi, _d in table][:-1]
+        vals = np.array([d for _r_lo, _r_hi, d in table], dtype=np.float64)
+        idx = np.searchsorted(edges, np.asarray(r_eff_arr), side="right")
+        out = vals[idx] * PGV_CORR_SCALE
+    return out
 
 
 # ==================== 主入口 ====================
@@ -1434,7 +1511,7 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
     elif _s > 0.0:
         rhyp_att = math.sqrt(r_used * r_used + depth * depth)
         r_used = r_used + _s * (rhyp_att - r_used)
-    pgv_delta = pgv_correction(region_used, r_used, float(depth))
+    pgv_delta = pgv_correction(region_used, r_used, float(depth), vs30=vs30_used)
 
     if r_used > MAX_R_KM:
         sigma, sigma_components = _sigma_total(m, r_used, zone_used, vs30_source, source_model,
@@ -1822,15 +1899,6 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
         r_used = r_used + _s_deep * (np.sqrt(r_used ** 2 + depth ** 2) - r_used)
     rmax = _prune_radius(m, eq_lat, eq_lng, float(depth))
     active = r_used <= rmax
-    # PGV 分段残差修正（区域×距离查表，逐格点向量化）
-    pgv_delta_arr = np.zeros(dist.shape, dtype=np.float64)
-    if PGV_CORR and float(depth) < 60.0:
-        _table = PGV_CORR_TABLE.get(region_used)
-        if _table:
-            _edges = [r_hi for _r_lo, r_hi, _d in _table]
-            _vals = np.array([d for _r_lo, _r_hi, d in _table], dtype=np.float64)
-            _idx = np.searchsorted(_edges[:-1], r_used, side="right")
-            pgv_delta_arr = _vals[_idx] * PGV_CORR_SCALE
 
     # 分区（向量化射线法，默认中强地震区）
     zone_idx = np.full(dist.shape, ZONE_MODERATE, dtype="U8")
@@ -1868,6 +1936,8 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
         vs[vs30_grid["mask"]] = vs30_grid["values"]
     else:
         vs = _vs30_batch_vectorized(flat_lats, flat_lngs)
+    # PGV 残差修正（table 查表 / model OLS 模型，逐格点向量化）
+    pgv_delta_arr = pgv_correction_vec(region_used, r_used, vs, float(depth))
 
     # 逐候选地震动混合（lgY_mix = Σ p_i·lgY_i）；无候选时走内部衰减路径
     rock = None
