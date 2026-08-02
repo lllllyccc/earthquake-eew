@@ -38,5 +38,11 @@
   "SIGMA_M_FINAL": 0.10,
   "R_SIGMA_DEEP_ADD": 10.0,
   "R_SIGMA_FAR_ADD": 5.0,
-  "R_SIGMA_EARLY_ADD": 5.0
+  "R_SIGMA_EARLY_ADD": 5.0,
+  "PGV_CORR": 1,
+  "PGV_CORR_SCALE": 1.0,
+  "MECH_FUSION_P": 0.7,
+  "MECH_CONFLICT_DEG": 30.0,
+  "PGA_SAT_MODE": "clamp",
+  "SIGMA_ATT_MODE": "zone"
 }

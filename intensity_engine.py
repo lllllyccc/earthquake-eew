@@ -76,6 +76,25 @@ FAULT_CANDIDATE_MAX_GRID = int(os.environ.get("EEW_FAULT_CANDIDATE_MAX_GRID", "5
 SOURCE_MIX_CONSERVATIVE = float(os.environ.get("EEW_SOURCE_MIX_CONSERVATIVE", "0.4"))
 # 多候选地震动混合的保守权重：β·lgY_mix + (1−β)·lgY_worst。
 # β=1 纯概率期望；β=0.4 默认偏保守（40% 期望 + 60% 最坏候选），兼顾"宁过勿漏"。
+PGV_CORR = float(os.environ.get("EEW_PGV_CORR", "1"))          # 是否启用 PGV 分段残差修正
+PGV_CORR_SCALE = float(os.environ.get("EEW_PGV_CORR_SCALE", "1.0"))  # 修正量整体缩放（0=关）
+# PGV 对数残差分段修正 δ(R_eff)，来自实测台站残差分解（reports/pgv-residual-2026-08-02.md）：
+# 近场段（<60km）为线源几何假象主导，不做上调；中国/尼泊尔样本不足，修正量为 0。
+# 格式: {区域: [(r_lo, r_hi, δ), ...]}
+PGV_CORR_TABLE = {
+    # 数值取残差分解的一半（保守半修正）：消除主要系统偏差同时避免过冲
+    # （如东京盆地站点全修正会从 6.2 抬到 7.2，超过观测上限）。
+    "JP": [(0.0, 60.0, 0.0), (60.0, 100.0, 0.0), (100.0, 200.0, 0.10),
+           (200.0, 400.0, 0.25), (400.0, 1e9, 0.20)],
+    "TR": [(0.0, 60.0, 0.0), (60.0, 100.0, 0.0), (100.0, 200.0, 0.20),
+           (200.0, 400.0, 0.25), (400.0, 1e9, 0.20)],
+}
+MECH_FUSION_P = float(os.environ.get("EEW_MECH_FUSION_P", "0.7"))       # 机制解融合权重（1=唯一覆盖旧行为）
+MECH_CONFLICT_DEG = float(os.environ.get("EEW_MECH_CONFLICT_DEG", "30"))  # 机制解与 GEM 走向冲突阈值
+PGA_SAT_MODE = os.environ.get("EEW_PGA_SAT_MODE", "clamp")              # 近场饱和模式: clamp|tanh
+SIGMA_ATT_MODE = os.environ.get("EEW_SIGMA_ATT_MODE", "zone")           # σ_att 模式: zone|lgprop|max
+SIGMA_LG_PGA = 0.236   # GB18306 表注 lg(PGA) 对数标准差
+SIGMA_LG_PGV = 0.271   # GB18306 表注 lg(PGV) 对数标准差
 
 # ---- 震源几何 / 近场饱和 / 剪枝 ----
 WEIGHT_M_MIN = float(os.environ.get("EEW_WEIGHT_M_MIN", "6.0"))   # 点源→线源权重起始震级
@@ -166,6 +185,12 @@ _ENGINE_CFG = {
     "R_SIGMA_EARLY_ADD": ("R_SIGMA_EARLY_ADD", "EEW_R_SIGMA_EARLY_ADD"),
     "FAULT_CANDIDATE_MAX_GRID": ("FAULT_CANDIDATE_MAX_GRID", "EEW_FAULT_CANDIDATE_MAX_GRID"),
     "SOURCE_MIX_CONSERVATIVE": ("SOURCE_MIX_CONSERVATIVE", "EEW_SOURCE_MIX_CONSERVATIVE"),
+    "PGV_CORR": ("PGV_CORR", "EEW_PGV_CORR"),
+    "PGV_CORR_SCALE": ("PGV_CORR_SCALE", "EEW_PGV_CORR_SCALE"),
+    "MECH_FUSION_P": ("MECH_FUSION_P", "EEW_MECH_FUSION_P"),
+    "MECH_CONFLICT_DEG": ("MECH_CONFLICT_DEG", "EEW_MECH_CONFLICT_DEG"),
+    "PGA_SAT_MODE": ("PGA_SAT_MODE", "EEW_PGA_SAT_MODE"),
+    "SIGMA_ATT_MODE": ("SIGMA_ATT_MODE", "EEW_SIGMA_ATT_MODE"),
 }
 
 
@@ -185,6 +210,9 @@ def apply_config(cfg=None):
         if env in os.environ:
             continue
         if key in cfg:
+            if gname in ("PGA_SAT_MODE", "SIGMA_ATT_MODE"):
+                globals()[gname] = str(cfg[key])
+                continue
             try:
                 globals()[gname] = float(cfg[key])
             except (TypeError, ValueError):
@@ -613,22 +641,12 @@ def _fault_search_radius(mag):
 
 
 def candidates_for(eq_lat, eq_lng, time_epoch=None, mag=None):
-    """获取震中附近断层候选（GEM + USGS 机制解覆盖），按概率降序。
-    机制解命中时直接以机制解为唯一候选（覆盖断层库走向）。
+    """获取震中附近断层候选（GEM + USGS 机制解高权重融合），按概率降序。
+    机制解命中时不再唯一覆盖，而是以 p=MECH_FUSION_P（默认 0.7）作为高权重
+    候选与 GEM 候选融合（MECH_FUSION_P>=1 或 GEM 无候选时退化为唯一覆盖），
+    避免机制解误差/余震误匹配覆盖正确断层先验；is_override 标记机制解来源。
     返回 list[dict]: fault_id/name/strike/dip/rake/slip_type/distance_km/prob/is_override"""
     ov = match_focal_mechanism(eq_lat, eq_lng, time_epoch, mag)
-    if ov is not None:
-        return [{
-            "fault_id": ov.get("id") or "usgs_mech",
-            "name": ov.get("name") or "USGS机制解",
-            "strike": ov["strike"],
-            "dip": ov.get("dip"),
-            "rake": ov.get("rake"),
-            "slip_type": "mechanism",
-            "distance_km": 0.0,
-            "prob": 1.0,
-            "is_override": True,
-        }]
     cands = []
     r_km = _fault_search_radius(mag)
     dlat = r_km / 111.32
@@ -678,6 +696,29 @@ def candidates_for(eq_lat, eq_lng, time_epoch=None, mag=None):
     if tot > 0:
         for c in out:
             c["prob"] /= tot
+    if ov is not None:
+        mech_cand = {
+            "fault_id": ov.get("id") or "usgs_mech",
+            "name": ov.get("name") or "USGS机制解",
+            "strike": ov["strike"],
+            "dip": ov.get("dip"),
+            "rake": ov.get("rake"),
+            "slip_type": "mechanism",
+            "distance_km": 0.0,
+            "prob": 1.0,
+            "is_override": True,
+        }
+        p_mech = min(max(MECH_FUSION_P, 0.0), 1.0)
+        if p_mech >= 1.0 or not out:
+            return [mech_cand]
+        scale = (1.0 - p_mech) / sum(c["prob"] for c in out)
+        merged = [mech_cand] + [dict(c, prob=c["prob"] * scale) for c in out]
+        merged = merged[:FAULT_CANDIDATE_MAX]
+        m_tot = sum(c["prob"] for c in merged)
+        if m_tot > 0:
+            for c in merged:
+                c["prob"] /= m_tot
+        return merged
     return out
 
 
@@ -1037,7 +1078,8 @@ def _quick_intensity(mag, r_km, zone, amp, axis="long", depth=0.0, amp_pgv=None)
     pga = pga_r * amp
     pgv = pgv_r * amp_pgv
     if float(mag) >= SATURATION_MAG:
-        pga = min(pga, PGA_MAX_CM_S2)
+        pga = (PGA_MAX_CM_S2 * math.tanh(pga / PGA_MAX_CM_S2)
+               if PGA_SAT_MODE == "tanh" else min(pga, PGA_MAX_CM_S2))
     intensity, _, _ = gb17742_intensity(pga, pgv)
     return intensity
 
@@ -1073,7 +1115,14 @@ def _sigma_total(mag, r_km, zone, vs30_source, source_model, deep_event, far_fie
     """多源不确定度 σ 合成（一阶误差传播）：
     σ_I² = σ_att² + (∂I/∂M·σM)² + (∂I/∂R·σR)² + σ_site² + σ_source² + σ_extra²
     返回 (σ_total, components_dict)。"""
-    sigma_att = sigma_att if sigma_att is not None else ZONE_SIGMA.get(zone, 0.6)
+    sigma_att_zone = sigma_att if sigma_att is not None else ZONE_SIGMA.get(zone, 0.6)
+    sigma_att_lg = max(3.17 * SIGMA_LG_PGA, 3.00 * SIGMA_LG_PGV)
+    if SIGMA_ATT_MODE == "lgprop":
+        sigma_att = sigma_att_lg
+    elif SIGMA_ATT_MODE == "max":
+        sigma_att = max(sigma_att_zone, sigma_att_lg)
+    else:
+        sigma_att = sigma_att_zone
     m = float(mag)
     d_m = 0.05
     amp_pgv = amp if amp_pgv is None else amp_pgv
@@ -1234,10 +1283,42 @@ def jitter_accept(prev_mag, new_mag, reports, is_final=False):
     return False, "jitter"
 
 
+def event_region(lat, lng):
+    """事件构造区粗分类（用于 PGV 分段残差修正的区域键）。
+    优先判定日本/土耳其/尼泊尔，再判定中国大陆，其余为 other。
+    仅作统计修正用途，非正式构造分区。"""
+    la, ln = float(lat), float(lng)
+    if 30.0 <= la <= 46.5 and 129.0 <= ln <= 146.5:
+        return "JP"
+    if 35.5 <= la <= 42.5 and 26.0 <= ln <= 45.0:
+        return "TR"
+    if 26.0 <= la <= 31.0 and 78.0 <= ln <= 90.0:
+        return "NP"
+    if 18.0 <= la <= 54.0 and 73.0 <= ln <= 135.0:
+        return "CN"
+    return "other"
+
+
+def pgv_correction(region, r_eff_km, depth=0.0):
+    """PGV 对数域分段残差修正 δ：δ>0 表示预测偏低需上调 PGV。
+    近场段（<60km）受线源几何假象主导不做上调；深源事件（>=60km）不适用；
+    中国/尼泊尔样本不足修正量为 0；未启用（EEW_PGV_CORR=0）时返回 0。"""
+    if not PGV_CORR or float(depth) >= 60.0:
+        return 0.0
+    table = PGV_CORR_TABLE.get(region)
+    if not table:
+        return 0.0
+    r = float(r_eff_km)
+    for r_lo, r_hi, d in table:
+        if r_lo <= r < r_hi:
+            return d * PGV_CORR_SCALE
+    return 0.0
+
+
 # ==================== 主入口 ====================
 def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                        zone=None, vs30=None, axis="long", mag_ms=None, event_time=None,
-                       report_no=None, is_final=False):
+                       report_no=None, is_final=False, region=None):
     """单点烈度评估。
 
     参数:
@@ -1278,6 +1359,7 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
     else:
         vs30_used, vs30_source = vs30_at_detailed(target_lat, target_lng)
     amp = site_factor(vs30_used)
+    region_used = region or event_region(eq_lat, eq_lng)
 
     ml_res = _ml_residual(m, rhyp, vs30_used, float(depth))
 
@@ -1297,6 +1379,7 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
     cand_r_list = None      # 逐候选有效距离（含深源修正）
     cand_probs = None
     sigma_source_cand = 0.0
+    source_conflict = False
     r_used = dist
     if w > 0.0:
         cands = candidates_for(eq_lat, eq_lng, time_epoch=event_time, mag=m)
@@ -1311,6 +1394,15 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
             fault_name = top["name"]
             mechanism_used = bool(top.get("is_override"))
             source_model = "line"
+            # 机制解与 GEM 走向冲突检测（仅机制解候选存在且融合了 GEM 候选时）
+            source_conflict = False
+            ov_c = [c for c in cands if c.get("is_override")]
+            gem_c = [c for c in cands if not c.get("is_override")]
+            if ov_c and gem_c:
+                s_g = _weighted_strike(gem_c)
+                if s_g is not None:
+                    diff = abs((ov_c[0]["strike"] - s_g) % 180.0)
+                    source_conflict = min(diff, 180.0 - diff) > MECH_CONFLICT_DEG
             cand_probs = [c["prob"] for c in cands]
             r_cands = []
             for c in cands:
@@ -1342,6 +1434,7 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
     elif _s > 0.0:
         rhyp_att = math.sqrt(r_used * r_used + depth * depth)
         r_used = r_used + _s * (rhyp_att - r_used)
+    pgv_delta = pgv_correction(region_used, r_used, float(depth))
 
     if r_used > MAX_R_KM:
         sigma, sigma_components = _sigma_total(m, r_used, zone_used, vs30_source, source_model,
@@ -1360,7 +1453,9 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                        sigma_components=sigma_components, amp_pgv=amp_pgv,
                        sigma_source_candidates=sigma_source_cand,
                        sigma_m=sigma_mag_used(report_no, is_final),
-                       sigma_r=sigma_r_km(r_used, float(depth), report_no))
+                       sigma_r=sigma_r_km(r_used, float(depth), report_no),
+                       region=region_used, pgv_correction=pgv_delta,
+                       source_conflict=source_conflict)
 
     # ---- 逐候选地震动概率加权：lgY_mix = Σ p_i·lgY_i（候选数=1 时退化为线源） ----
     if cand_r_list is not None:
@@ -1381,7 +1476,8 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
             pga_i_s = pga_i * amp
             pgv_i_s = pgv_i * amp_pgv
             if m >= SATURATION_MAG:
-                pga_i_s = min(pga_i_s, PGA_MAX_CM_S2)
+                pga_i_s = (PGA_MAX_CM_S2 * math.tanh(pga_i_s / PGA_MAX_CM_S2)
+                           if PGA_SAT_MODE == "tanh" else min(pga_i_s, PGA_MAX_CM_S2))
             i_i, _, _ = gb17742_intensity(pga_i_s, pgv_i_s)
             i_mix_exp += p_i * i_i
             i_vals.append((p_i, i_i))
@@ -1419,12 +1515,16 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
         absorb = 10.0 ** (-ABSORPTION_D * rhyp)
         pga_rock *= absorb
         pgv_rock *= absorb
+    # PGV 分段残差修正（区域×距离查表，对数域上调）
+    if pgv_delta:
+        pgv_rock *= 10.0 ** pgv_delta
     # 场地放大：PGA/PGV 分别作用（PGV 独立放大系数，可配置关闭）
     pga = pga_rock * amp
     pgv = pgv_rock * amp_pgv
     # 近场 PGA 物理饱和（M >= SATURATION_MAG 时 clamp 到 1.2g）
     if m >= SATURATION_MAG:
-        pga = min(pga, PGA_MAX_CM_S2)
+        pga = (PGA_MAX_CM_S2 * math.tanh(pga / PGA_MAX_CM_S2)
+               if PGA_SAT_MODE == "tanh" else min(pga, PGA_MAX_CM_S2))
 
     # ML 残差修正 lg(PGA)（二期，默认 0）
     if ml_res != 0.0:
@@ -1452,7 +1552,9 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                    sigma_components=sigma_components, amp_pgv=amp_pgv,
                    sigma_source_candidates=sigma_source_cand,
                    sigma_m=sigma_mag_used(report_no, is_final),
-                   sigma_r=sigma_r_km(r_used, float(depth), report_no))
+                   sigma_r=sigma_r_km(r_used, float(depth), report_no),
+                   region=region_used, pgv_correction=pgv_delta,
+                   source_conflict=source_conflict)
 
 
 def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
@@ -1462,7 +1564,8 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
             w=0.0, vs30_source="default_fallback", zone_blend=1.0, zone_neighbor=None, mag_val=0.0,
             kappa=2.0, fault_candidates=None, mechanism_used=None,
             sigma_total=None, sigma_components=None, amp_pgv=None,
-            sigma_source_candidates=0.0, sigma_m=None, sigma_r=None):
+            sigma_source_candidates=0.0, sigma_m=None, sigma_r=None,
+            region=None, pgv_correction=0.0, source_conflict=False):
     sigma = sigma_total if sigma_total is not None else ZONE_SIGMA.get(zone_used, 0.6)
     sigma_components = dict(sigma_components or {}) if sigma_components else {
         "att": round(ZONE_SIGMA.get(zone_used, 0.6), 3), "mag": 0.0, "dist": 0.0,
@@ -1498,13 +1601,16 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
     degraded = degraded or None
     chain = ("M=%.1f zone=%s%s vs30=%.0f(%s) src=%s w=%.2f k=%.2f R=%.1f Reff=%.1f "
              "L=%.0f env=%.0f PGA=%.2f PGV=%.2f sig=%.2f deep=%d tr=%d P3=%.2f P5=%.2f "
-             "ctrl=%s sM=%.2f sR=%.0f -> I=%.2f±%.2f%s%s") % (
+             "ctrl=%s sM=%.2f sR=%.0f reg=%s pgvC=%+.2f conf=%d -> I=%.2f±%.2f%s%s") % (
         float(mag_val), zone_used, ("+" + zone_neighbor) if zone_neighbor else "",
         vs30_used, vs30_source, source_model, w, kappa, dist, r_final,
         rupture, envelope, pga, pgv, sigma, 1 if deep_event else 0,
         1 if truncated else 0, p_ge_3, p_ge_5, intensity_control,
         sigma_m if sigma_m is not None else MAG_SIGMA,
         sigma_r if sigma_r is not None else R_SIGMA_KM,
+        region if region else "-",
+        pgv_correction,
+        1 if source_conflict else 0,
         intensity, sigma,
         (" fault=" + fault_name) if fault_name else "",
         (" deg=" + ",".join(degraded)) if degraded else "")
@@ -1545,6 +1651,9 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
         "sigma_m": sigma_m if sigma_m is not None else MAG_SIGMA,
         "sigma_r": sigma_r if sigma_r is not None else R_SIGMA_KM,
         "sigma_source_candidates": round(sigma_source_candidates, 3),
+        "region": region,
+        "pgv_correction": round(pgv_correction, 3),
+        "source_conflict": bool(source_conflict),
         "intensity_control": intensity_control,
         "p_ge_3": round(p_ge_3, 3),
         "p_ge_4": round(p_ge_4, 3),
@@ -1672,6 +1781,7 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
     m = float(mag)
     r_used = dist
     src_model = "point"
+    region_used = event_region(eq_lat, eq_lng)
     w = _source_weight(m)
     cands = []
     top = None
@@ -1712,6 +1822,15 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
         r_used = r_used + _s_deep * (np.sqrt(r_used ** 2 + depth ** 2) - r_used)
     rmax = _prune_radius(m, eq_lat, eq_lng, float(depth))
     active = r_used <= rmax
+    # PGV 分段残差修正（区域×距离查表，逐格点向量化）
+    pgv_delta_arr = np.zeros(dist.shape, dtype=np.float64)
+    if PGV_CORR and float(depth) < 60.0:
+        _table = PGV_CORR_TABLE.get(region_used)
+        if _table:
+            _edges = [r_hi for _r_lo, r_hi, _d in _table]
+            _vals = np.array([d for _r_lo, _r_hi, d in _table], dtype=np.float64)
+            _idx = np.searchsorted(_edges[:-1], r_used, side="right")
+            pgv_delta_arr = _vals[_idx] * PGV_CORR_SCALE
 
     # 分区（向量化射线法，默认中强地震区）
     zone_idx = np.full(dist.shape, ZONE_MODERATE, dtype="U8")
@@ -1795,7 +1914,8 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
                                 + (1.0 - blend_w) * lg_pgv_n)
         rock = (pga_rock, pgv_rock)
     intensity = _vectorized_pipeline(m, r_used, vs, zone_idx, depth=float(depth),
-                                     blend_w=blend_w, blend_neigh=blend_neigh, rock=rock)
+                                     blend_w=blend_w, blend_neigh=blend_neigh, rock=rock,
+                                     pgv_corr=pgv_delta_arr)
     intensity[~active] = 0.0
     intensity = intensity.reshape(LATS.shape)
     return intensity, {
@@ -1813,6 +1933,8 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
         ],
         "fault_name": top["name"] if top else None,
         "mechanism_used": bool(top.get("is_override")) if top else False,
+        "region": region_used,
+        "pgv_correction": "applied" if pgv_delta_arr.any() else 0.0,
     }
 
 
@@ -1874,7 +1996,7 @@ def _atten_vec(zone, mag, r_used_km, mask):
 
 
 def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0,
-                         blend_w=None, blend_neigh=None, rock=None):
+                         blend_w=None, blend_neigh=None, rock=None, pgv_corr=None):
     """网格最终管线：rock=None 时按 r_used 内部衰减+边界混合（无候选/旧路径）；
     rock=(pga_rock, pgv_rock) 时由调用方传入逐候选混合后的 rock 地震动。"""
     amp = _site_factor_vec(vs30s)
@@ -1907,9 +2029,14 @@ def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0,
         pgv *= absorb
     pga *= amp
     pgv *= amp_v
+    if pgv_corr is not None:
+        pgv *= 10.0 ** pgv_corr
     # 近场 PGA 物理饱和
     if mag >= SATURATION_MAG:
-        pga = np.minimum(pga, PGA_MAX_CM_S2)
+        if PGA_SAT_MODE == "tanh":
+            pga = PGA_MAX_CM_S2 * np.tanh(pga / PGA_MAX_CM_S2)
+        else:
+            pga = np.minimum(pga, PGA_MAX_CM_S2)
     far = r_used_km > FAR_FIELD_KM
     trunc = far & (pga < PGA_FLOOR_CM_S2) & (pgv < PGV_FLOOR_CM_S)
     pga[trunc] = 0.0

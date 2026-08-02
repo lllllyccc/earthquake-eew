@@ -138,11 +138,28 @@ def main():
     print("机制解匹配(50km/10min/0.5级): 命中=%s 距离拒=%s 时间拒=%s 震级拒=%s -> %s" % (
         ok_m1, ok_m2, ok_m3, ok_m4, "PASS" if ok_m else "FAIL"))
 
-    # 5) 机制解命中后覆盖断层库走向
+    # 5) 机制解命中后高权重融合（不再唯一覆盖），走向为 GEM 与机制解加权混合
     r = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.82, 104.46, vs30=600, event_time=time.time() - 120)
-    ok_o = r["mechanism_used"] and abs((r["strike"] or 0) - 60.0) < 0.5
+    cands = r.get("fault_candidates") or []
+    ok_o = r["mechanism_used"] and 40.0 <= (r["strike"] or 0) <= 62.0 and \
+           len(cands) >= 2 and any(c.get("is_override") for c in cands) and \
+           any(not c.get("is_override") for c in cands) and \
+           r.get("source_conflict") is False
     failed += 0 if ok_o else 1
-    print("机制解覆盖走向: strike=%.1f mech=%s -> %s" % (r["strike"], r["mechanism_used"], "PASS" if ok_o else "FAIL"))
+    print("机制解融合: strike=%.1f mech=%s 候选=%d 冲突=%s -> %s" % (
+        r["strike"], r["mechanism_used"], len(cands), r.get("source_conflict"),
+        "PASS" if ok_o else "FAIL"))
+
+    # 5b) 机制解与 GEM 走向冲突检测（|Δstrike|>30° 标记 source_conflict）
+    ie.register_focal_mechanism(37.174, 37.032, time.time() - 120, 7.8, 150.0,
+                                dip=70.0, rake=0.0, event_id="reg_test_mech_tr",
+                                name="USGS机制解测试TR")
+    r = ie.estimate_intensity(7.8, 37.174, 37.032, 10, 36.219, 36.163,
+                              vs30=400, event_time=time.time() - 120)
+    ok_conf = r.get("source_conflict") is True and r["mechanism_used"]
+    failed += 0 if ok_conf else 1
+    print("机制解冲突标记: strike=%.1f conflict=%s -> %s" % (
+        r["strike"], r.get("source_conflict"), "PASS" if ok_conf else "FAIL"))
 
     # 6) 无断层命中区（远海）应走方位椭圆/径向兜底
     r = ie.estimate_intensity(7.3, 32.0, 140.0, 300, 34.0, 141.0, vs30=500)
@@ -210,6 +227,46 @@ def main():
     print("σ动态化: σM(1报)=%.2f σM(4报)=%.2f σM(最终)=%.2f σR(深源)=%.0f -> %s" % (
         r_e1["sigma_m"], r_e4["sigma_m"], r_fn["sigma_m"], r_dp["sigma_r"],
         "PASS" if (ok_sm and ok_sr) else "FAIL"))
+
+    # 8e) PGV 区域分段修正（日本远场上调；中国/深源不上调）
+    r_jp = ie.estimate_intensity(9.0, 38.297, 142.373, 24, 35.676, 139.650, vs30=300)
+    r_cn = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 26.57, 101.71, vs30=445,
+                                 event_time=1210576081)
+    r_dp = ie.estimate_intensity(7.3, 32.0, 140.0, 300, 34.0, 141.0, vs30=500)
+    ok_pgvcorr = r_jp["region"] == "JP" and r_jp["pgv_correction"] > 0.0 and \
+                 r_cn["region"] == "CN" and r_cn["pgv_correction"] == 0.0 and \
+                 r_dp["pgv_correction"] == 0.0
+    failed += 0 if ok_pgvcorr else 1
+    print("PGV区域修正: JP(东京)δ=%.2f CN(汶川远场)δ=%.2f 深源δ=%.2f -> %s" % (
+        r_jp["pgv_correction"], r_cn["pgv_correction"], r_dp["pgv_correction"],
+        "PASS" if ok_pgvcorr else "FAIL"))
+
+    # 8f) 近场饱和模式消融：tanh 连续饱和 ≤ clamp 硬截断
+    _old_sat = ie.PGA_SAT_MODE
+    ie.PGA_SAT_MODE = "tanh"
+    r_t = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.82, 104.46, vs30=600,
+                                event_time=1210576081)
+    ie.PGA_SAT_MODE = _old_sat
+    r_c = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.82, 104.46, vs30=600,
+                                event_time=1210576081)
+    ok_sat = r_t["pga_cm_s2"] <= r_c["pga_cm_s2"] + 1e-6 and \
+             r_t["intensity"] <= r_c["intensity"] + 0.01
+    failed += 0 if ok_sat else 1
+    print("饱和模式消融: clamp PGA=%.1f I=%.2f | tanh PGA=%.1f I=%.2f -> %s" % (
+        r_c["pga_cm_s2"], r_c["intensity"], r_t["pga_cm_s2"], r_t["intensity"],
+        "PASS" if ok_sat else "FAIL"))
+
+    # 8g) σ_att 由 PGA/PGV 对数 σ 传播（方案 B，可配置）
+    _old_att = ie.SIGMA_ATT_MODE
+    ie.SIGMA_ATT_MODE = "lgprop"
+    r_lg = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.82, 104.46, vs30=600,
+                                 event_time=1210576081)
+    ie.SIGMA_ATT_MODE = _old_att
+    ok_att = r_lg["sigma_components"]["att"] >= 0.80 and \
+             r_lg["sigma"] >= r_lg["sigma_components"]["att"]
+    failed += 0 if ok_att else 1
+    print("σ_att传播: att=%.3f sigma=%.3f (lgprop) -> %s" % (
+        r_lg["sigma_components"]["att"], r_lg["sigma"], "PASS" if ok_att else "FAIL"))
 
     # 9) 概率烈度输出
     p_ok = abs(ie.exceed_prob(6.0, 0.6, 6.0) - 0.5) < 0.02 and \
