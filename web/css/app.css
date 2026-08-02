@@ -173,6 +173,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .paper-body h1 { font-size: 26px; line-height: 1.35; margin: 0 0 12px; }
 .paper-body h2 { font-size: 20px; margin: 34px 0 12px; padding-top: 18px; border-top: 1px solid var(--border); }
 .paper-body h3 { font-size: 16px; margin: 24px 0 10px; color: var(--cyan); }
+.paper-body h1, .paper-body h2, .paper-body h3 { scroll-margin-top: 74px; }
 .paper-body p { margin: 10px 0; font-size: 14.5px; line-height: 1.85; color: #d7e1ec; }
 .paper-body ul, .paper-body ol { margin: 10px 0 10px 24px; font-size: 14.5px; line-height: 1.8; }
 .paper-body table { border-collapse: collapse; width: 100%; margin: 14px 0; font-size: 13px; }

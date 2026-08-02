@@ -625,6 +625,10 @@ async function pagePaper(view) {
       a.href = '#' + h.id;
       a.textContent = h.textContent.slice(0, 34);
       a.className = 'l' + lv;
+      a.addEventListener('click', e => {
+        e.preventDefault();
+        h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
       toc.appendChild(a);
     });
   } else {
