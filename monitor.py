@@ -14,7 +14,8 @@ import sys
 from urllib.parse import urlencode
 from websocket import create_connection
 from fastapi import FastAPI, Form
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import intensity_engine as engine_module
@@ -659,6 +660,11 @@ def p2pquake_websocket_thread():
 # ==================== 3. 升级版分级控制面板 ====================
 app = FastAPI()
 
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
+_index_html_cache = {"ts": 0.0, "html": None}
+
+
 @app.on_event("startup")
 def _start_background_threads():
     """后台线程已移至 ws_server.py 独立进程运行"""
@@ -751,14 +757,301 @@ def api_intensity_grid(mag: float, lat: float, lng: float, depth: float = 0,
         if est > 40000:
             res_km = res_km * (est / 40000.0) ** 0.5
         grid, meta = engine_grid_intensity(mag, lat, lng, depth, lat1, lng1, lat2, lng2, res_km=res_km)
-        meta["magnitude"] = mag
-        meta["depth"] = depth
-        meta["epicenter"] = {"lat": lat, "lng": lng}
-        meta["intensity"] = grid.tolist() if hasattr(grid, "tolist") else grid
-        return meta
+        res = dict(meta)
+        res["magnitude"] = mag
+        res["depth"] = depth
+        res["epicenter"] = {"lat": lat, "lng": lng}
+        res["intensity"] = grid.tolist() if hasattr(grid, "tolist") else grid
+        rows = len(grid)
+        cols = len(grid[0]) if rows else 0
+        lat_step = res_km / 111.0
+        mean_lat = (lat1 + lat2) / 2.0
+        lng_step = res_km / (111.0 * math.cos(math.radians(mean_lat))) if abs(mean_lat) < 89 else res_km / 111.0
+        lats, lngs = [], []
+        x = lat1
+        while x <= lat2 + 1e-9:
+            lats.append(round(x, 6))
+            x += lat_step
+        x = lng1
+        while x <= lng2 + 1e-9:
+            lngs.append(round(x, 6))
+            x += lng_step
+        res["lats"] = lats[:rows]
+        res["lngs"] = lngs[:cols]
+        res["lat1"] = lat1
+        res["lng1"] = lng1
+        res["lat2"] = lat2
+        res["lng2"] = lng2
+        res["rows"] = rows
+        res["cols"] = cols
+        return res
     except Exception as e:
         logger.error("网格烈度计算失败: %s", e)
         return {"error": str(e)}
+
+
+def _json_safe(obj):
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if obj is None or isinstance(obj, (bool, str)):
+        return obj
+    if isinstance(obj, (int, float)):
+        return obj
+    try:
+        return float(obj)
+    except Exception:
+        return str(obj)
+
+
+@app.get("/api/engine/params")
+def api_engine_params():
+    try:
+        return {"params": engine_params()}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@app.get("/api/engine/detail")
+def api_engine_detail(mag: float, lat: float, lng: float, tlat: float, tlng: float,
+                      depth: float = 0, vs30: float = 0, event_time: float = 0,
+                      report_no: int = 0, is_final: int = 0):
+    """单点完整计算链路（算法实验室展示用）。"""
+    try:
+        res = engine_estimate_intensity(
+            mag, lat, lng, depth or 0, tlat, tlng,
+            vs30=vs30 or None,
+            event_time=event_time or None,
+            report_no=report_no or None,
+            is_final=bool(is_final),
+        )
+        return _json_safe(res)
+    except Exception as e:
+        logger.error("单点计算失败: %s", e)
+        return {"error": str(e)}
+
+
+@app.get("/api/engine/candidates")
+def api_engine_candidates(lat: float, lng: float, mag: float = 7.0):
+    try:
+        cands = engine_module.candidates_for(lat, lng, mag=mag)
+        wstrike = None
+        try:
+            wstrike = engine_module._weighted_strike(cands)
+        except Exception:
+            pass
+        return {"candidates": _json_safe(cands), "weighted_strike": wstrike}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@app.get("/api/events")
+def api_events(limit: int = 100, min_mag: float = 0, triggered_only: int = 0):
+    events = []
+    if os.path.exists(EVENT_LOG_PATH):
+        try:
+            with open(EVENT_LOG_PATH, "r", encoding="utf-8") as f:
+                events = json.load(f)
+        except Exception:
+            events = []
+    out = []
+    for ev in reversed(events):
+        try:
+            mag = float(ev.get("magnitude", 0))
+        except Exception:
+            mag = 0
+        if mag < min_mag:
+            continue
+        results = ev.get("results", [])
+        if triggered_only and not any(r.get("triggered") for r in results):
+            continue
+        out.append({
+            "time": ev.get("time", ""),
+            "source": ev.get("source", ""),
+            "location": ev.get("location", ""),
+            "magnitude": mag,
+            "latitude": ev.get("latitude", 0),
+            "longitude": ev.get("longitude", 0),
+            "depth": ev.get("depth", 0),
+            "is_final": bool(ev.get("is_final")),
+            "triggered": any(r.get("triggered") for r in results),
+            "results": [
+                {"name": r.get("name", ""), "intensity": r.get("intensity", 0),
+                 "triggered": bool(r.get("triggered")),
+                 "distance_km": r.get("distance_km", 0)}
+                for r in results
+            ],
+        })
+        if len(out) >= limit:
+            break
+    return {"events": out}
+
+
+@app.get("/api/ws_logs")
+def api_ws_logs(level: str = "all", limit: int = 300):
+    lines = []
+    if os.path.exists(WS_LOG_PATH):
+        try:
+            with open(WS_LOG_PATH, "r", encoding="utf-8", errors="replace") as f:
+                all_lines = f.readlines()
+                lines = all_lines[-limit:] if len(all_lines) > limit else all_lines
+        except Exception:
+            lines = []
+    lines = [l.strip() for l in reversed(lines) if l.strip()]
+    if level == "error":
+        lines = [l for l in lines if "[ERROR]" in l]
+    elif level == "warn":
+        lines = [l for l in lines if "[WARN]" in l]
+    elif level == "info":
+        lines = [l for l in lines if "[INFO]" in l]
+    return {"lines": lines}
+
+
+_REGION_MAP = {
+    "t2011": "日本", "nepal2015": "尼泊尔",
+    "turkey2023a": "土耳其", "turkey2023b": "土耳其",
+    "wenchuan2008": "中国", "changning2019": "中国", "yangbi2021": "中国",
+    "lushan2013": "中国", "maduo2021": "中国", "luding2022": "中国",
+}
+
+_station_summary_cache = {"ts": 0.0, "data": None}
+
+
+def _resid_stats(rows, key):
+    vals = [r["residuals"].get(key) for r in rows if r["residuals"].get(key) is not None]
+    if not vals:
+        return {"n": 0, "bias": None}
+    return {"n": len(vals), "bias": round(sum(vals) / len(vals), 3)}
+
+
+@app.get("/api/stations/summary")
+def api_stations_summary(refresh: int = 0):
+    now = time.time()
+    if refresh or _station_summary_cache["data"] is None or now - _station_summary_cache["ts"] > 300:
+        try:
+            import station_obs as so
+            db = so.load_db()
+            results = so.compare_all()
+            events = {e["id"]: e for e in db["events"]}
+            key_map = {"pga": "lg_pga", "pgv": "lg_pgv", "intensity": "intensity"}
+            per_event = []
+            rows_all = []
+            for ev_id, ev_rows in results.items():
+                ev = events.get(ev_id, {})
+                rows = [r for r in ev_rows if "error" not in r]
+                rows_all.extend(rows)
+                per_event.append({
+                    "id": ev_id,
+                    "name": ev.get("name", ev_id),
+                    "mag": ev.get("mag", 0),
+                    "region": _REGION_MAP.get(ev_id, "其他"),
+                    "n": len(rows),
+                    "pga": _resid_stats(rows, "lg_pga"),
+                    "pgv": _resid_stats(rows, "lg_pgv"),
+                    "intensity": _resid_stats(rows, "intensity"),
+                })
+            per_region = {}
+            for r in rows_all:
+                ev_id = r["record"]["event_id"]
+                region = _REGION_MAP.get(ev_id, "其他")
+                g = per_region.setdefault(region, {"pga": [], "pgv": [], "intensity": []})
+                for k in ("pga", "pgv", "intensity"):
+                    v = r["residuals"].get(key_map[k])
+                    if v is not None:
+                        g[k].append(v)
+            regions = []
+            for region, g in per_region.items():
+                regions.append({
+                    "region": region,
+                    "pga": {"n": len(g["pga"]),
+                            "bias": round(sum(g["pga"]) / len(g["pga"]), 3) if g["pga"] else None},
+                    "pgv": {"n": len(g["pgv"]),
+                            "bias": round(sum(g["pgv"]) / len(g["pgv"]), 3) if g["pgv"] else None},
+                    "intensity": {"n": len(g["intensity"]),
+                                  "bias": round(sum(g["intensity"]) / len(g["intensity"]), 3) if g["intensity"] else None},
+                })
+            _station_summary_cache["data"] = {
+                "events": len(db.get("events", [])),
+                "stations": len(db.get("stations", [])),
+                "records": len(db.get("records", [])),
+                "per_event": per_event,
+                "per_region": regions,
+                "all": {
+                    "pga": _resid_stats(rows_all, "lg_pga"),
+                    "pgv": _resid_stats(rows_all, "lg_pgv"),
+                    "intensity": _resid_stats(rows_all, "intensity"),
+                },
+                "notes": [
+                    "中国 ΔlgPGA 样本 6 条（芦山51BXD/玛多大武/汶川卧龙+清平/泸定T2471/长宁），含 PGV 的仅 2 条，CN 修正量保持 0",
+                    "玛多大武 ΔlgPGA=-0.89：M7.4 走滑线源把 175 km 震中距压至 r_used=82.7 km，提示侧向中远场可能高估（n=1 暂不定标）",
+                    "芦山 51BXD / 泸定 T2471 近断层地形放大显著（ΔlgPGA +0.49/+0.24），与官方现场考察一致",
+                ],
+            }
+        except Exception as e:
+            logger.error("台站残差汇总失败: %s", e)
+            return {"error": str(e)}
+        _station_summary_cache["ts"] = time.time()
+    return _station_summary_cache["data"]
+
+
+@app.get("/api/paper/meta")
+def api_paper_meta():
+    try:
+        import glob as _glob
+        base = os.path.dirname(os.path.abspath(__file__))
+        path = _glob.glob(os.path.join(base, "PAPER-*.md"))[0]
+        st = os.stat(path)
+        return {"path": os.path.basename(path), "size": st.st_size,
+                "modified": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@app.get("/api/paper/md")
+def api_paper_md(download: int = 0):
+    try:
+        import glob as _glob
+        base = os.path.dirname(os.path.abspath(__file__))
+        path = _glob.glob(os.path.join(base, "PAPER-*.md"))[0]
+        with open(path, "r", encoding="utf-8") as f:
+            md = f.read()
+        headers = {"Content-Type": "text/markdown; charset=utf-8"}
+        if download:
+            headers["Content-Disposition"] = 'attachment; filename="paper.md"'
+        return Response(content=md, headers=headers)
+    except Exception as e:
+        return Response(content="# 论文加载失败\n\n%s" % escape(str(e)), media_type="text/markdown")
+
+
+@app.get("/api/reports")
+def api_reports():
+    base = os.path.dirname(os.path.abspath(__file__))
+    reports_dir = os.path.join(base, "reports")
+    out = []
+    if os.path.isdir(reports_dir):
+        for name in sorted(os.listdir(reports_dir)):
+            if name.endswith(".md"):
+                p = os.path.join(reports_dir, name)
+                try:
+                    st = os.stat(p)
+                    out.append({"name": name, "size": st.st_size,
+                                "modified": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")})
+                except Exception:
+                    pass
+    return {"reports": out}
+
+
+@app.get("/api/reports/md")
+def api_report_md(name: str = ""):
+    base = os.path.dirname(os.path.abspath(__file__))
+    reports_dir = os.path.join(base, "reports")
+    safe = os.path.basename(name)
+    path = os.path.join(reports_dir, safe)
+    if not safe or not os.path.isfile(path):
+        return Response(content="# 报告不存在", media_type="text/markdown")
+    with open(path, "r", encoding="utf-8") as f:
+        return Response(content=f.read(), headers={"Content-Type": "text/markdown; charset=utf-8"})
 
 
 def get_server_status():
@@ -774,453 +1067,46 @@ def get_server_status():
         return "状态获取失败"
 @app.get("/", response_class=HTMLResponse)
 def index():
-    cfgs = load_config()
-    server_status = get_server_status()
-    eng = engine_params()
+    return _serve_index_page()
+
+
+def _serve_index_page():
     try:
-        health = engine_module.engine_health()
-    except Exception:
-        health = {}
-    engine_html = f"""
-    <div class="strategy-card" style="margin-bottom:16px;">
-        <div class="strategy-header">
-            <div>
-                <div class="strategy-name">引擎参数</div>
-                <div class="strategy-meta">远场外推 {eng['FAR_FIELD_KM']:.0f}km · 无感截断 PGA/PGV {eng['PGA_FLOOR_CM_S2']:.2f}/{eng['PGV_FLOOR_CM_S']:.2f} cm/s²·cm/s · 剪枝烈度 {eng['PRUNE_INTENSITY']:.1f} · 分区缓冲 {eng['ZONE_BUFFER_KM']:.0f}km · 震级抖动(上修/下调) {eng['MAG_JUMP_TOLERANCE']:.1f}/{eng['MAG_DOWNGRADE_TOLERANCE']:.1f} · 断层搜索 {eng['FAULT_RADIUS_KM']:.0f}km · κ {eng['KAPPA_MIN']:.1f}~{eng['KAPPA_MAX']:.1f} · 机制解 {eng['MECH_MATCH_DIST_KM']:.0f}km/{eng['MECH_MATCH_TIME_S']:.0f}s/{eng['MECH_MATCH_MAG']:.1f}级 · σ合成上限 {eng['SIGMA_MAX']:.1f} · 健康: 断层库{health.get('faults', '?')}条 Vs30钻孔{'✓' if health.get('vs30_borehole') else '✗'}/全球{'✓' if health.get('vs30_global') else '✗'} ML{'有' if health.get('ml_model') else '无'}</div>
-            </div>
-        </div>
-        <div class="strategy-body open">
-            <div style="font-size:13px;color:var(--text2);padding:12px 14px;">
-                调整方式：<code>engine_config.json</code> 或环境变量（环境变量优先）——
-                FAR_FIELD_KM / PGA_FLOOR_CM_S2 / PRUNE_INTENSITY / NO_FEEL_INTENSITY /
-                INTENSITY_FLOOR / ZONE_BUFFER_KM / MAG_JUMP_TOLERANCE / MAG_DOWNGRADE_TOLERANCE /
-                FAULT_RADIUS_KM / FAULT_CANDIDATE_MAX / FAULT_PROB_SIGMA_KM / KAPPA_MIN / KAPPA_MAX /
-                AZIMUTH_SIGMA_DEG / MECH_MATCH_DIST_KM / MECH_MATCH_TIME_S / MECH_MATCH_MAG / SUBDUCTION_PRIOR_MAG /
-                PGV_FLOOR_CM_S / MAG_SIGMA / R_SIGMA_KM / SIGMA_EXTRA_DEEP / SIGMA_EXTRA_FAR
-            </div>
-        </div>
-    </div>
-    """
-    cards_html = ""
-    for c in cfgs:
-        push_url_val = c.get("PUSH_URL", "")
-        safe_name = escape(str(c['name']))
-        cards_html += f"""
-        <div class="strategy-card">
-            <div class="strategy-header" onclick="toggleStrategy({c['id']})">
-                <div>
-                    <div class="strategy-name">{safe_name}</div>
-                    <div class="strategy-meta">烈度 {c['MIN_INTENSITY']} – {c['MAX_INTENSITY']} · 距离≤{c.get('MAX_DISTANCE_KM', 1000.0)}km · {'防空警报' if c['SOUND_TYPE']=='alarm' else '电子音' if c['SOUND_TYPE']=='electronic' else '普通通知'} · {'持续呼叫' if c['CALL_DURATION']=='1' else '单次提醒'}</div>
-                </div>
-                <div class="strategy-actions">
-                    <a href="/test/{c['id']}" class="btn btn-test" onclick="event.stopPropagation()">测试</a>
-                    <a href="/delete/{c['id']}" class="btn btn-danger" onclick="event.stopPropagation(); return confirm('确定删除？')">删除</a>
-                    <span id="chevron-{c['id']}" class="chevron">▾</span>
-                </div>
-            </div>
-            <div id="strategy-{c['id']}" class="strategy-body">
-                <div>
-                <form action="/update/{c['id']}" method="post">
-                    <div class="form-row">
-                        <div class="form-group"><label>纬度</label><input type="number" step="0.0001" name="lat" value="{c['MY_LAT']}" required></div>
-                        <div class="form-group"><label>经度</label><input type="number" step="0.0001" name="lng" value="{c['MY_LNG']}" required></div>
-                    </div>
-                    <div class="form-group"><label>Bark PUSH URL</label><input type="text" name="push_url" value="{push_url_val}" required></div>
-                    <div class="form-group"><label>详情页地址</label><input type="text" name="panel_url" value="{c.get('PANEL_URL', '')}" placeholder="https://eew.example.com"><div style="font-size:12px;color:var(--text2);margin-top:4px;">点击推送通知跳转的详情页地址，留空使用默认 https://eew.example.com</div></div>
-                    <div class="form-row">
-                        <div class="form-group"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="{c['MIN_INTENSITY']}" required></div>
-                        <div class="form-group"><label>烈度上限</label><input type="number" step="0.1" name="max_intensity" value="{c['MAX_INTENSITY']}" required></div>
-                    </div>
-                    <div class="form-group"><label>距离上限 (km)</label><input type="number" step="10" min="0" name="max_distance" value="{c.get('MAX_DISTANCE_KM', 1000.0)}" required><div style="font-size:12px;color:var(--text2);margin-top:4px;">超过该距离的地震不会触发预警</div></div>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>警报声音</label>
-                            <select name="sound">
-                                <option value="alarm" {"selected" if c['SOUND_TYPE']=='alarm' else ""}>防空警报</option>
-                                <option value="electronic" {"selected" if c['SOUND_TYPE']=='electronic' else ""}>电子音</option>
-                                <option value="normal" {"selected" if c['SOUND_TYPE']=='normal' else ""}>普通通知</option>
-                            </select>
-                        </div>
-                        <div class="form-group">
-                            <label>持续呼叫</label>
-                            <select name="call">
-                                <option value="0" {"selected" if c['CALL_DURATION']=='0' else ""}>关闭</option>
-                                <option value="1" {"selected" if c['CALL_DURATION']=='1' else ""}>开启</option>
-                            </select>
-                        </div>
-                    </div>
-                    <button type="submit" class="btn btn-primary" style="padding:10px 20px;">保存修改</button>
-                </form>
-                </div>
-            </div>
-        </div>
-        """
+        if _index_html_cache["html"] is None or time.time() - _index_html_cache["ts"] > 10:
+            with open(os.path.join(WEB_DIR, "index.html"), "r", encoding="utf-8") as f:
+                _index_html_cache["html"] = f.read()
+            _index_html_cache["ts"] = time.time()
+        return HTMLResponse(_index_html_cache["html"])
+    except Exception as e:
+        logger.error("读取前端页面失败: %s", e)
+        return HTMLResponse(
+            "<h3>前端页面缺失: web/index.html</h3><pre>%s</pre>" % escape(str(e)))
 
-    return f"""
-    <!DOCTYPE html>
-    <html lang="zh-CN">
-    <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-        <title>控制台 — 地震预警</title>
-        <style>
-            :root {{
-                --blue: #007AFF; --red: #FF3B30; --orange: #FF9500;
-                --green: #34C759; --teal: #5AC8FA; --indigo: #5856D6;
-                --gray: #8E8E93; --gray2: #AEAEB2; --gray3: #C7C7CC;
-                --gray4: #D1D1D6; --gray5: #E5E5EA; --gray6: #F2F2F7;
-                --bg: #F2F2F7; --bg-card: #FFFFFF;
-                --text: #000000; --text2: rgba(60,60,67,0.6); --text3: rgba(60,60,67,0.3);
-                --sep: rgba(60,60,67,0.12);
-                --shadow-sm: 0 1px 3px rgba(0,0,0,0.04);
-                --shadow-md: 0 4px 14px rgba(0,0,0,0.08);
-                --shadow-lg: 0 8px 30px rgba(0,0,0,0.12);
-                --radius-sm: 8px; --radius-md: 12px; --radius-lg: 16px; --radius-xl: 20px;
-            }}
-            *, *::before, *::after {{ margin: 0; padding: 0; box-sizing: border-box; }}
-            html {{ font: 100%/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }}
-            body {{ background: var(--bg); color: var(--text); min-height: 100vh; }}
 
-            /* ── Navigation · Frosted Glass ── */
-            nav {{
-                position: sticky; top: 0; z-index: 100;
-                background: rgba(242,242,247,0.72);
-                backdrop-filter: blur(20px) saturate(180%);
-                -webkit-backdrop-filter: blur(20px) saturate(180%);
-                border-bottom: 0.5px solid var(--sep);
-            }}
-            .nav-inner {{
-                max-width: 860px; margin: 0 auto; padding: 0 24px;
-                display: flex; align-items: center; justify-content: space-between;
-                height: 52px;
-            }}
-            .nav-brand {{
-                font-size: 17px; font-weight: 590; letter-spacing: -0.02em;
-                color: var(--red); display: flex; align-items: center; gap: 6px;
-            }}
-            .nav-brand .dot {{ width: 8px; height: 8px; border-radius: 50%; background: var(--red); }}
-            .nav-links {{ display: flex; gap: 2px; }}
-            .nav-link {{
-                padding: 6px 14px; border-radius: 7px; text-decoration: none;
-                font-size: 14px; font-weight: 450; color: var(--text2);
-                transition: background 0.2s ease;
-            }}
-            .nav-link:hover {{ background: rgba(0,0,0,0.04); color: var(--text); }}
-            .nav-link.active {{ background: rgba(0,0,0,0.08); color: var(--text); font-weight: 510; }}
-
-            /* ── Layout ── */
-            .main {{ max-width: 860px; margin: 0 auto; padding: 28px 24px 48px; }}
-
-            /* ── Status Grid ── */
-            .dashboard {{
-                display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
-                margin-bottom: 32px;
-            }}
-            .stat-card {{
-                background: var(--bg-card); border-radius: var(--radius-lg);
-                padding: 18px 16px; box-shadow: var(--shadow-sm);
-                transition: box-shadow 0.3s cubic-bezier(0.25,0.1,0.25,1), transform 0.15s ease;
-            }}
-            .stat-card:hover {{ box-shadow: var(--shadow-md); transform: translateY(-1px); }}
-            .stat-icon {{
-                width: 32px; height: 32px; border-radius: 8px;
-                display: flex; align-items: center; justify-content: center;
-                font-size: 16px; margin-bottom: 10px;
-            }}
-            .stat-icon.green  {{ background: rgba(52,199,89,0.12); }}
-            .stat-icon.blue   {{ background: rgba(0,122,255,0.10); }}
-            .stat-icon.orange {{ background: rgba(255,149,0,0.12); }}
-            .stat-icon.red    {{ background: rgba(255,59,48,0.10); }}
-            .stat-value {{
-                font-size: 20px; font-weight: 590; letter-spacing: -0.01em;
-                color: var(--text); margin-bottom: 2px; line-height: 1.2;
-            }}
-            .stat-label {{ font-size: 12px; font-weight: 450; color: var(--text2); }}
-
-            /* ── Section ── */
-            .section {{ margin-bottom: 32px; }}
-            .section-header {{
-                display: flex; align-items: center; justify-content: space-between;
-                margin-bottom: 16px;
-            }}
-            .section-title {{
-                font-size: 22px; font-weight: 590; letter-spacing: -0.02em;
-                color: var(--text); line-height: 1.2;
-            }}
-
-            /* ── Buttons ── */
-            .btn {{
-                display: inline-flex; align-items: center; justify-content: center;
-                padding: 8px 18px; border-radius: var(--radius-sm);
-                font-size: 14px; font-weight: 500; line-height: 1.4;
-                text-decoration: none; cursor: pointer; border: none;
-                transition: background 0.2s ease, transform 0.1s ease, opacity 0.2s ease;
-                -webkit-tap-highlight-color: transparent;
-            }}
-            .btn:active {{ transform: scale(0.97); transition: transform 0.08s ease; }}
-            .btn:hover {{ transition: background 0.2s ease; }}
-            .btn-primary {{ background: var(--blue); color: #fff; }}
-            .btn-primary:hover {{ opacity: 0.88; }}
-            .btn-ghost {{ background: rgba(0,0,0,0.04); color: var(--text); }}
-            .btn-ghost:hover {{ background: rgba(0,0,0,0.07); }}
-            .btn-danger {{ color: var(--red); }}
-            .btn-danger:hover {{ background: rgba(255,59,48,0.08); }}
-            .btn-test {{ color: var(--orange); }}
-            .btn-test:hover {{ background: rgba(255,149,0,0.08); }}
-
-            /* ── Strategy Card ── */
-            .strategy-card {{
-                background: var(--bg-card); border-radius: var(--radius-lg);
-                margin-bottom: 12px; overflow: hidden;
-                box-shadow: var(--shadow-sm);
-                transition: box-shadow 0.3s cubic-bezier(0.25,0.1,0.25,1);
-            }}
-            .strategy-card:hover {{ box-shadow: var(--shadow-md); }}
-            .strategy-header {{
-                padding: 16px 20px; display: flex; align-items: center;
-                justify-content: space-between; cursor: pointer;
-                transition: background 0.15s ease;
-                -webkit-tap-highlight-color: transparent;
-            }}
-            .strategy-header:active {{ background: rgba(0,0,0,0.02); }}
-            .strategy-name {{
-                font-size: 15px; font-weight: 510; color: var(--text);
-                letter-spacing: -0.01em;
-            }}
-            .strategy-meta {{
-                font-size: 13px; font-weight: 400; color: var(--text2); margin-top: 2px;
-            }}
-            .strategy-actions {{ display: flex; align-items: center; gap: 6px; }}
-            .strategy-actions .btn {{ padding: 5px 12px; font-size: 13px; border-radius: 6px; }}
-            .chevron {{
-                font-size: 11px; color: var(--text3); margin-left: 4px;
-                transition: transform 0.35s cubic-bezier(0.25, 0.46, 0.45, 0.94);
-                display: inline-flex; align-items: center;
-            }}
-            .chevron.open {{ transform: rotate(180deg); }}
-            .strategy-body {{
-                display: grid;
-                grid-template-rows: 0fr;
-                opacity: 0;
-                transition: grid-template-rows 0.35s cubic-bezier(0.25, 0.46, 0.45, 0.94),
-                            opacity 0.25s ease;
-            }}
-            .strategy-body > div {{ overflow: hidden; }}
-            .strategy-body.open {{ grid-template-rows: 1fr; opacity: 1; }}
-            .strategy-body form {{ display: flex; flex-direction: column; gap: 14px; padding-top: 16px; border-top: 1px solid var(--sep); }}
-
-            /* ── Forms ── */
-            .form-row {{ display: flex; gap: 12px; }}
-            .form-row > div {{ flex: 1; }}
-            .form-group {{ }}
-            .form-group label {{
-                display: block; font-size: 13px; font-weight: 500; color: var(--text2);
-                margin-bottom: 6px; letter-spacing: -0.01em;
-            }}
-            .form-group input,
-            .form-group select {{
-                width: 100%; padding: 10px 14px;
-                border: 1px solid var(--gray4); border-radius: var(--radius-sm);
-                font-size: 15px; font-family: inherit; color: var(--text);
-                background: var(--bg-card);
-                transition: border-color 0.2s ease, box-shadow 0.2s ease;
-                -webkit-appearance: none; appearance: none;
-            }}
-            .form-group select {{
-                background-image: url("data:image/svg+xml,%3Csvg width='10' height='6' viewBox='0 0 10 6' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%238E8E93' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-                background-repeat: no-repeat; background-position: right 12px center;
-                padding-right: 32px;
-            }}
-            .form-group input:focus,
-            .form-group select:focus {{
-                outline: none; border-color: var(--blue);
-                box-shadow: 0 0 0 3px rgba(0,122,255,0.15);
-            }}
-            .form-group input::placeholder {{ color: var(--gray3); }}
-
-            /* ── Add Form ── */
-            .add-form {{
-                display: grid;
-                grid-template-rows: 0fr;
-                opacity: 0;
-                background: var(--bg-card); border-radius: var(--radius-lg);
-                box-shadow: var(--shadow-sm);
-                transition: grid-template-rows 0.4s cubic-bezier(0.25, 0.46, 0.45, 0.94),
-                            opacity 0.3s ease;
-            }}
-            .add-form > div {{ overflow: hidden; }}
-            .add-form.open {{ grid-template-rows: 1fr; opacity: 1; }}
-            .add-form form {{ padding: 20px; }}
-
-            /* ── Reduced Motion ── */
-            @media (prefers-reduced-motion: reduce) {{
-                *, *::before, *::after {{
-                    animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
-                    transition-duration: 0.01ms !important;
-                }}
-            }}
-
-            /* ── Responsive ── */
-            @media (max-width: 640px) {{
-                .dashboard {{ grid-template-columns: repeat(2, 1fr); }}
-                .form-row {{ flex-direction: column; }}
-                .nav-inner {{ padding: 0 16px; }}
-                .nav-link {{ padding: 6px 10px; font-size: 13px; }}
-            }}
-        </style>
-    </head>
-    <body>
-        <nav>
-            <div class="nav-inner">
-                <div class="nav-brand"><span class="dot"></span>地震预警</div>
-                <div class="nav-links">
-                    <a href="/" class="nav-link active">控制台</a>
-                    <a href="/map" class="nav-link">地图</a>
-                    <a href="/logs" class="nav-link">日志</a>
-                    <a href="/logs/ws" class="nav-link">连接</a>
-                </div>
-            </div>
-        </nav>
-
-        <div class="main">
-            <div class="dashboard">
-                <div class="stat-card">
-                    <div class="stat-icon {'green' if ws_status['connected'] else ('orange' if backup_status.get('active') else 'red')}">🌐</div>
-                    <div class="stat-value">{'wolfx.jp' if ws_status['connected'] else (backup_status.get('source', '备用') if backup_status.get('active') else '断开')}</div>
-                    <div class="stat-label">数据源</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-icon blue">⟳</div>
-                    <div class="stat-value">{ws_status.get('reconnect_count', 0)}</div>
-                    <div class="stat-label">重连次数</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-icon orange">⚡</div>
-                    <div class="stat-value">{len(cfgs)}</div>
-                    <div class="stat-label">监控策略</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-icon green">⌬</div>
-                    <div class="stat-value" style="font-size:14px; line-height:1.3;">{ws_status.get('last_event', '—')[:14] if ws_status.get('last_event') else '—'}</div>
-                    <div class="stat-label">最近事件</div>
-                </div>
-            </div>
-
-            <div class="section">
-                <div class="section-header">
-                    <span class="section-title">监控策略</span>
-                    <button class="btn btn-primary" onclick="toggleAddForm()" style="padding:7px 16px; font-size:13px; border-radius:7px;">+ 添加</button>
-                </div>
-
-                <div id="addForm" class="add-form">
-                    <div>
-                    <form action="/add" method="post">
-                        <div class="form-group">
-                            <label>策略名称</label>
-                            <input type="text" name="name" placeholder="如：成都 (微震轻感提醒)" required>
-                        </div>
-                        <div class="form-row">
-                            <div class="form-group"><label>纬度</label><input type="number" step="0.0001" name="lat" placeholder="30.5728" required></div>
-                            <div class="form-group"><label>经度</label><input type="number" step="0.0001" name="lng" placeholder="104.0668" required></div>
-                        </div>
-                        <div class="form-group">
-                            <label>Bark PUSH URL</label>
-                            <input type="text" name="push_url" placeholder="https://api.day.app/你的Key" required>
-                        </div>
-                        <div class="form-group">
-                            <label>详情页地址</label>
-                            <input type="text" name="panel_url" placeholder="https://eew.example.com">
-                        </div>
-                        <div class="form-row">
-                            <div class="form-group"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="1.0" required></div>
-                            <div class="form-group"><label>烈度上限</label><input type="number" step="0.1" name="max_intensity" value="12.0" required></div>
-                        </div>
-                        <div class="form-group"><label>距离上限 (km)</label><input type="number" step="10" min="0" name="max_distance" value="1000.0" required><div style="font-size:12px;color:var(--text2);margin-top:4px;">超过该距离的地震不会触发预警</div></div>
-                        <div class="form-row">
-                            <div class="form-group">
-                                <label>警报声音</label>
-                                <select name="sound">
-                                    <option value="alarm">防空警报</option>
-                                    <option value="electronic">电子音</option>
-                                    <option value="normal">普通通知</option>
-                                </select>
-                            </div>
-                            <div class="form-group">
-                                <label>持续呼叫</label>
-                                <select name="call">
-                                    <option value="0">关闭</option>
-                                    <option value="1">开启</option>
-                                </select>
-                            </div>
-                        </div>
-                        <button type="submit" class="btn btn-primary" style="width:100%; padding:12px;">确认添加</button>
-                    </form>
-                    </div>
-                </div>
-
-                {engine_html}
-                {cards_html}
-            </div>
-        </div>
-
-        <script>
-        function toggleAddForm() {{
-            var el = document.getElementById('addForm');
-            el.classList.toggle('open');
-            if (el.classList.contains('open')) {{
-                el.querySelector('input[name="name"]').focus();
-            }}
-        }}
-        function toggleStrategy(id) {{
-            var body = document.getElementById('strategy-' + id);
-            var chevron = document.getElementById('chevron-' + id);
-            body.classList.toggle('open');
-            chevron.classList.toggle('open');
-        }}
-        function updateDashboard() {{
-            fetch('/api/status').then(function(r) {{ return r.json(); }}).then(function(data) {{
-                var cards = document.querySelectorAll('.stat-card');
-                if (cards.length >= 2) {{
-                    var icon = cards[0].querySelector('.stat-icon');
-                    var value = cards[0].querySelector('.stat-value');
-                    if (data.ws_connected) {{
-                        icon.className = 'stat-icon green';
-                        value.textContent = 'wolfx.jp';
-                    }} else if (data.backup_active) {{
-                        icon.className = 'stat-icon orange';
-                        value.textContent = data.backup_source || '备用';
-                    }} else {{
-                        icon.className = 'stat-icon red';
-                        value.textContent = '断开';
-                    }}
-                    cards[1].querySelector('.stat-value').textContent = data.ws_reconnects;
-                }}
-            }}).catch(function() {{}});
-        }}
-        setInterval(updateDashboard, 10000);
-        </script>
-    </body>
-    </html>
-    """
-
-# ==================== 新增：手动推送服务器状态接口 ====================
 @app.get("/push_status")
 def push_server_status():
+    ok, msg = _push_server_status()
+    return HTMLResponse(f'<script>alert("{escape(msg)}");window.location.href="/";</script>')
+
+
+@app.get("/api/push_status")
+def api_push_status():
+    ok, msg = _push_server_status()
+    return {"success": ok, "msg": msg}
+
+
+def _push_server_status():
     cfgs = load_config()
     if not cfgs:
-        return HTMLResponse('<script>alert("推送失败：未配置任何监控策略！");window.location.href="/";</script>')
-    
+        return False, "推送失败：未配置任何监控策略！"
     unique_urls = set()
     for c in cfgs:
         base_push_url = c.get("PUSH_URL", "").strip()
         if base_push_url:
             unique_urls.add(base_push_url)
-            
     if not unique_urls:
-        return HTMLResponse('<script>alert("推送失败：配置中未找到有效的 PUSH API！");window.location.href="/";</script>')
-    
+        return False, "推送失败：配置中未找到有效的 PUSH API！"
     status_text = get_server_status()
-    
     success_count = 0
     for base_push_url in unique_urls:
         title = "📊 服务器运行状态报告"
@@ -1229,7 +1115,7 @@ def push_server_status():
         params = {
             "group": "ServerStatus",
             "icon": "https://cdn-icons-png.flaticon.com/512/1810/1810673.png",
-            "sound": "calm"
+            "sound": "calm",
         }
         try:
             res = requests.get(url, params=params, timeout=10)
@@ -1237,9 +1123,11 @@ def push_server_status():
                 success_count += 1
         except Exception as e:
             logger.error("推送服务器状态失败: %s", e)
-            
-    alert_msg = f"成功向 {success_count} 个独立设备推送了服务器状态！" if success_count > 0 else "推送失败，请检查 PUSH API 配置！"
-    return HTMLResponse(f'<script>alert("{escape(alert_msg)}");window.location.href="/";</script>')
+    if success_count > 0:
+        return True, f"成功向 {success_count} 个独立设备推送了服务器状态！"
+    return False, "推送失败，请检查 PUSH API 配置！"
+
+
 @app.post("/update/{loc_id}")
 def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...), panel_url: str = Form("")):
     cfgs = load_config()
@@ -1300,21 +1188,22 @@ EVENT_PAGE_HTML = """<!DOCTYPE html>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   body { font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;
-         background:#1C1C1E; color:#fff; min-height:100vh; padding:24px 20px 40px; }
-  .header { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
-  .title { font-size:22px; font-weight:700; }
-  .badge { font-size:12px; padding:3px 10px; border-radius:999px; background:#FF3B30; color:#fff; font-weight:600; }
-  .sub { color:#8E8E93; font-size:14px; margin-bottom:24px; }
-  .card { background:#2C2C2E; border-radius:16px; padding:20px; margin-bottom:16px; }
-  .countdown-box { text-align:center; padding:28px 20px 22px; }
-  .countdown { font-size:96px; font-weight:800; line-height:1; font-variant-numeric:tabular-nums; color:#FF3B30; }
-  .cd-label { font-size:14px; color:#8E8E93; margin-top:10px; }
-  .cd-status { font-size:16px; color:#FF9500; margin-top:8px; min-height:22px; }
-  .grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-  .item .k { font-size:12px; color:#8E8E93; margin-bottom:4px; }
-  .item .v { font-size:17px; font-weight:600; }
-  .item .v.small { font-size:13px; font-weight:500; line-height:1.55; color:#FFD60A; }
-  .foot { text-align:center; font-size:12px; color:#636366; margin-top:8px; line-height:1.6; }
+         background:#0a0e14; color:#e8eef5; min-height:100vh; padding:22px 18px 40px; }
+  .header { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
+  .title { font-size:21px; font-weight:750; }
+  .badge { font-size:12px; padding:3px 10px; border-radius:999px; background:#ff4d4d; color:#fff; font-weight:650; }
+  .sub { color:#93a4b8; font-size:14px; margin-bottom:18px; }
+  .card { background:#121a24; border:1px solid #1f2b3a; border-radius:16px; padding:18px; margin-bottom:14px; }
+  .countdown-box { text-align:center; padding:24px 16px 18px; }
+  .countdown { font-size:92px; font-weight:800; line-height:1; font-variant-numeric:tabular-nums; color:#ff4d4d; }
+  .cd-label { font-size:13px; color:#93a4b8; margin-top:8px; }
+  .cd-status { font-size:15px; color:#ffb020; margin-top:8px; min-height:22px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .item .k { font-size:11.5px; color:#5c6b7d; margin-bottom:3px; }
+  .item .v { font-size:16px; font-weight:650; font-family:"SF Mono",Consolas,monospace; }
+  .item .v.small { font-size:12.5px; font-weight:500; line-height:1.55; color:#ffd60a; font-family:inherit; }
+  .foot { text-align:center; font-size:12px; color:#5c6b7d; margin-top:6px; line-height:1.6; }
+  .ctrl { display:inline-block; font-size:11.5px; padding:2px 9px; border-radius:999px; background:rgba(255,176,32,0.12); color:#ffb020; margin-top:6px; }
 </style>
 </head>
 <body>
@@ -1327,6 +1216,7 @@ EVENT_PAGE_HTML = """<!DOCTYPE html>
     <div class="countdown" id="cd">--</div>
     <div class="cd-label">预计到达倒计时（秒）</div>
     <div class="cd-status" id="cd-status">加载中...</div>
+    <div id="ctrl-line"></div>
   </div>
   <div class="card">
     <div class="grid" id="grid"></div>
@@ -1339,6 +1229,8 @@ EVENT_PAGE_HTML = """<!DOCTYPE html>
   document.getElementById('loc-line').textContent = d.loc + (d.name ? ' · ' + d.name : '');
   var badge = document.getElementById('badge');
   if (d.test) { badge.textContent = '测试'; badge.className = 'badge'; }
+  var ctrl = document.getElementById('ctrl-line');
+  if (d.ictrl) { ctrl.className = 'ctrl'; ctrl.textContent = '控制判定: ' + d.ictrl; }
   var items = [];
   function add(k, v) { items.push('<div class="item"><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'); }
   function addSmall(k, v) { items.push('<div class="item"><div class="k">' + k + '</div><div class="v small">' + v + '</div></div>'); }
@@ -1351,8 +1243,10 @@ EVENT_PAGE_HTML = """<!DOCTYPE html>
   add('预警时间', d.push);
   add('预计到达', d.arrive);
   if (d.kappa > 0) add('包络系数 κ', d.kappa.toFixed(2));
+  if (d.p4 > 0) add('P(烈度≥4)', (d.p4 * 100).toFixed(0) + '%');
+  if (d.p5 > 0) add('P(烈度≥5)', (d.p5 * 100).toFixed(0) + '%');
   if (d.p6 > 0) add('P(烈度≥6)', (d.p6 * 100).toFixed(0) + '%');
-  if (d.mech) add('机制解', 'USGS 机制解已更新');
+  if (d.mech) add('机制解', 'USGS 已更新');
   if (d.cands && d.cands.length) {
     addSmall('断层候选', d.cands.map(function (c) {
       return c.n + (c.s != null ? ' ' + c.s.toFixed(0) + '°' : '') +
@@ -1384,11 +1278,13 @@ EVENT_PAGE_HTML = """<!DOCTYPE html>
 </html>"""
 
 
+
 @app.get("/event", response_class=HTMLResponse)
 def event_detail(name: str = "", loc: str = "", mag: float = 0, lat: float = 0, lng: float = 0,
                  depth: float = 0, intensity: float = 0, cd: int = 0, dist: float = 0,
                  ts: int = 0, test: int = 0, kappa: float = 0, mech: int = 0,
-                 fault: str = "", cands: str = "", p6: float = 0):
+                 fault: str = "", cands: str = "", p6: float = 0,
+                 p4: float = 0, p5: float = 0, ictrl: str = ""):
     try:
         cands_list = json.loads(cands) if cands else []
     except Exception:
@@ -1398,11 +1294,13 @@ def event_detail(name: str = "", loc: str = "", mag: float = 0, lat: float = 0, 
         "depth": depth, "intensity": intensity, "cd": cd, "dist": dist, "ts": ts,
         "test": test,
         "kappa": float(kappa or 0), "mech": int(mech or 0), "fault": fault or "",
-        "cands": cands_list, "p6": float(p6 or 0),
+        "cands": cands_list, "p6": float(p6 or 0), "p4": float(p4 or 0), "p5": float(p5 or 0),
+        "ictrl": ictrl or "",
         "push": datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else "—",
         "arrive": datetime.fromtimestamp(ts + cd).strftime("%H:%M:%S") if ts and cd else "—",
     }
     return HTMLResponse(EVENT_PAGE_HTML.replace("__DATA__", json.dumps(data, ensure_ascii=False)))
+
 
 EVENT_LOG_PATH = os.path.expanduser("~/earthquake-eew/earthquake_events.json")
 
@@ -1435,392 +1333,13 @@ def log_earthquake_event(event_data, results):
 
 @app.get("/logs", response_class=HTMLResponse)
 def view_logs(min_mag: float = 0, triggered_only: int = 0):
-    events = []
-    if os.path.exists(EVENT_LOG_PATH):
-        try:
-            with open(EVENT_LOG_PATH, "r", encoding="utf-8") as f:
-                events = json.load(f)
-        except Exception:
-            pass
-    events = list(reversed(events))
+    return RedirectResponse("/#/logs", status_code=302)
 
-    filtered = []
-    for ev in events:
-        mag = float(ev.get("magnitude", 0))
-        if mag < min_mag:
-            continue
-        if triggered_only and not any(r["triggered"] for r in ev.get("results", [])):
-            continue
-        filtered.append(ev)
-
-    cards_html = ""
-    for ev in filtered:
-        results_html = ""
-        for r in ev.get("results", []):
-            status = "🔴 已触发" if r["triggered"] else "⚪ 未触发"
-            results_html += f"""
-            <div class="result-row">
-                <span class="result-name">{escape(r['strategy'])}</span>
-                <span style="color:var(--text2);">距离 {r['distance_km']}km</span>
-                <span style="color:var(--text2);">烈度 {r['local_intensity']}</span>
-                <span style="color:var(--text2);">倒计时 {r['countdown_s']}s</span>
-                <span class="{'result-status-true' if r['triggered'] else 'result-status-false'}">{'● 已触发' if r['triggered'] else '○ 未触发'}</span>
-            </div>"""
-        
-        mag = ev.get("magnitude", 0)
-        mag_class = "mag-major" if float(mag) >= 5 else "mag-moderate" if float(mag) >= 3 else "mag-minor"
-        triggered_any = any(r["triggered"] for r in ev.get("results", []))
-        card_class = "card-triggered" if triggered_any else "card-normal"
-        depth_val = ev.get("depth")
-        depth_str = "—" if depth_val is None else f"{depth_val}km"
-        
-        cards_html += f"""
-        <div class="event-card {card_class}">
-            <div class="event-header">
-                <div>
-                    <span class="{mag_class}">M{escape(str(mag))}</span>
-                    <span class="event-loc">{escape(ev.get('location', '未知'))}</span>
-                </div>
-                <span class="event-time">{escape(ev.get('time', ''))}</span>
-            </div>
-            <div class="event-meta">来源: {escape(ev.get('source', ''))} | 坐标: {ev.get('latitude', 0)}, {ev.get('longitude', 0)} | 深度: {depth_str} | {'最终报' if ev.get('is_final') else '速报'}</div>
-            <div class="results-box">{results_html}</div>
-        </div>"""
-
-    if not filtered:
-        cards_html = '<div class="empty">暂无匹配的地震记录</div>' if events else '<div class="empty">暂无地震记录，等待 WebSocket 推送数据...</div>'
-
-    checked_triggered = "checked" if triggered_only else ""
-    return f"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <title>预警日志 — 地震预警</title>
-    <style>
-        :root {{
-            --blue: #007AFF; --red: #FF3B30; --orange: #FF9500;
-            --green: #34C759; --gray: #8E8E93; --gray4: #D1D1D6; --gray5: #E5E5EA; --gray6: #F2F2F7;
-            --bg: #F2F2F7; --bg-card: #FFFFFF;
-            --text: #000000; --text2: rgba(60,60,67,0.6); --text3: rgba(60,60,67,0.3);
-            --sep: rgba(60,60,67,0.12);
-            --shadow-sm: 0 1px 3px rgba(0,0,0,0.04);
-            --shadow-md: 0 4px 14px rgba(0,0,0,0.08);
-            --radius-sm: 8px; --radius-md: 12px; --radius-lg: 16px;
-        }}
-        *, *::before, *::after {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        html {{ font: 100%/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }}
-        body {{ background: var(--bg); color: var(--text); min-height: 100vh; }}
-
-        nav {{
-            position: sticky; top: 0; z-index: 100;
-            background: rgba(242,242,247,0.72);
-            backdrop-filter: blur(20px) saturate(180%);
-            -webkit-backdrop-filter: blur(20px) saturate(180%);
-            border-bottom: 0.5px solid var(--sep);
-        }}
-        .nav-inner {{
-            max-width: 860px; margin: 0 auto; padding: 0 24px;
-            display: flex; align-items: center; justify-content: space-between;
-            height: 52px;
-        }}
-        .nav-brand {{ font-size: 17px; font-weight: 590; letter-spacing: -0.02em; color: var(--red); display: flex; align-items: center; gap: 6px; }}
-        .nav-brand .dot {{ width: 8px; height: 8px; border-radius: 50%; background: var(--red); }}
-        .nav-links {{ display: flex; gap: 2px; }}
-        .nav-link {{ padding: 6px 14px; border-radius: 7px; text-decoration: none; font-size: 14px; font-weight: 450; color: var(--text2); transition: background 0.2s ease; }}
-        .nav-link:hover {{ background: rgba(0,0,0,0.04); color: var(--text); }}
-        .nav-link.active {{ background: rgba(0,0,0,0.08); color: var(--text); font-weight: 510; }}
-
-        .main {{ max-width: 860px; margin: 0 auto; padding: 28px 24px 48px; }}
-
-        .section-header {{
-            display: flex; align-items: center; justify-content: space-between;
-            margin-bottom: 16px;
-        }}
-        .section-title {{ font-size: 22px; font-weight: 590; letter-spacing: -0.02em; color: var(--text); }}
-        .section-sub {{ font-size: 14px; font-weight: 400; color: var(--text2); margin-left: 8px; }}
-
-        /* Filter Bar */
-        .filter-bar {{
-            display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
-            background: var(--bg-card); padding: 14px 18px; border-radius: var(--radius-lg);
-            box-shadow: var(--shadow-sm); margin-bottom: 20px;
-        }}
-        .filter-bar label {{ font-size: 13px; font-weight: 450; color: var(--text2); }}
-        .filter-bar input, .filter-bar select {{
-            padding: 8px 12px; border: 1px solid var(--gray4); border-radius: var(--radius-sm);
-            font-size: 14px; font-family: inherit; color: var(--text);
-            background: var(--bg-card); transition: border-color 0.2s ease, box-shadow 0.2s ease;
-        }}
-        .filter-bar input:focus, .filter-bar select:focus {{
-            outline: none; border-color: var(--blue);
-            box-shadow: 0 0 0 3px rgba(0,122,255,0.15);
-        }}
-        .filter-bar input[type="checkbox"] {{ width: 16px; height: 16px; accent-color: var(--blue); margin-right: 4px; }}
-
-        .btn {{
-            display: inline-flex; align-items: center; padding: 8px 16px;
-            border-radius: var(--radius-sm); font-size: 13px; font-weight: 500;
-            text-decoration: none; cursor: pointer; border: none;
-            transition: background 0.2s ease, transform 0.1s ease;
-            -webkit-tap-highlight-color: transparent;
-        }}
-        .btn:active {{ transform: scale(0.97); }}
-        .btn-primary {{ background: var(--blue); color: #fff; }}
-        .btn-primary:hover {{ opacity: 0.88; }}
-        .btn-ghost {{ background: rgba(0,0,0,0.04); color: var(--text); }}
-        .btn-ghost:hover {{ background: rgba(0,0,0,0.07); }}
-
-        /* Event Card */
-        .event-card {{
-            background: var(--bg-card); border-radius: var(--radius-lg);
-            padding: 20px; margin-bottom: 12px; box-shadow: var(--shadow-sm);
-            transition: box-shadow 0.3s cubic-bezier(0.25,0.1,0.25,1);
-            border-left: none;
-        }}
-        .event-card:hover {{ box-shadow: var(--shadow-md); }}
-        .card-triggered {{ box-shadow: var(--shadow-sm), inset 4px 0 0 var(--red); }}
-        .card-normal {{ box-shadow: var(--shadow-sm), inset 4px 0 0 var(--gray5); }}
-        .event-header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }}
-        .event-loc {{ font-size: 16px; font-weight: 510; color: var(--text); letter-spacing: -0.01em; margin-left: 8px; }}
-        .event-time {{ color: var(--text2); font-size: 13px; font-weight: 400; }}
-        .event-meta {{ color: var(--text2); font-size: 12px; margin-bottom: 12px; font-weight: 400; }}
-
-        .mag-major {{ background: var(--red); color: #fff; padding: 3px 8px; border-radius: 5px; font-weight: 590; font-size: 13px; letter-spacing: -0.01em; }}
-        .mag-moderate {{ background: var(--orange); color: #fff; padding: 3px 8px; border-radius: 5px; font-weight: 590; font-size: 13px; letter-spacing: -0.01em; }}
-        .mag-minor {{ background: var(--gray); color: #fff; padding: 3px 8px; border-radius: 5px; font-weight: 590; font-size: 13px; letter-spacing: -0.01em; }}
-
-        .results-box {{ background: var(--gray6); border-radius: var(--radius-sm); padding: 12px 16px; }}
-        .result-row {{
-            display: flex; gap: 16px; padding: 10px 0; border-bottom: 0.5px solid var(--sep);
-            font-size: 13px; flex-wrap: wrap; align-items: center;
-        }}
-        .result-row:last-child {{ border-bottom: none; }}
-        .result-name {{ font-weight: 500; color: var(--text); min-width: 120px; font-size: 13px; }}
-        .result-status-true {{ color: var(--red); font-weight: 500; }}
-        .result-status-false {{ color: var(--text3); }}
-
-        .empty {{ text-align: center; color: var(--text2); padding: 60px 20px; font-size: 15px; font-weight: 400; }}
-
-        @media (prefers-reduced-motion: reduce) {{
-            *, *::before, *::after {{
-                animation-duration: 0.01ms !important; transition-duration: 0.01ms !important;
-            }}
-        }}
-        @media (max-width: 640px) {{
-            .nav-inner {{ padding: 0 16px; }}
-            .nav-link {{ padding: 6px 10px; font-size: 13px; }}
-            .filter-bar {{ flex-direction: column; align-items: flex-start; }}
-        }}
-    </style>
-</head>
-<body>
-    <nav>
-        <div class="nav-inner">
-            <div class="nav-brand"><span class="dot"></span>地震预警</div>
-            <div class="nav-links">
-                <a href="/" class="nav-link">控制台</a>
-                <a href="/map" class="nav-link">地图</a>
-                <a href="/logs" class="nav-link active">日志</a>
-                <a href="/logs/ws" class="nav-link">连接</a>
-            </div>
-        </div>
-    </nav>
-    <div class="main">
-        <div class="section-header">
-            <span class="section-title">预警日志<span class="section-sub">{len(filtered)}/{len(events)} 条</span></span>
-            <a href="/logs" class="btn btn-ghost">刷新</a>
-        </div>
-        <form class="filter-bar" method="get" action="/logs">
-            <label>最低震级</label>
-            <input type="number" name="min_mag" step="0.5" min="0" max="10" value="{min_mag}" style="width:72px;">
-            <label style="display:flex;align-items:center;gap:4px;"><input type="checkbox" name="triggered_only" value="1" {checked_triggered}>仅已触发</label>
-            <button type="submit" class="btn btn-primary">筛选</button>
-            <a href="/logs" class="btn btn-ghost">重置</a>
-        </form>
-        {cards_html}
-    </div>
-</body>
-</html>"""
 
 @app.get("/logs/ws", response_class=HTMLResponse)
 def view_ws_logs(level: str = "all"):
-    lines = []
-    if os.path.exists(WS_LOG_PATH):
-        try:
-            with open(WS_LOG_PATH, "r", encoding="utf-8", errors="replace") as f:
-                all_lines = f.readlines()
-                lines = all_lines[-300:] if len(all_lines) > 300 else all_lines
-        except Exception:
-            pass
-    lines = list(reversed(lines))
+    return RedirectResponse("/#/logs?tab=ws", status_code=302)
 
-    filtered = []
-    for l in lines:
-        l = l.strip()
-        if not l:
-            continue
-        if level == "error" and "[ERROR]" not in l:
-            continue
-        if level == "warn" and "[WARN]" not in l:
-            continue
-        if level == "info" and "[INFO]" not in l:
-            continue
-        filtered.append(l)
-
-    log_html = ""
-    for l in filtered:
-        if "[ERROR]" in l:
-            cls = "log-error"
-        elif "[WARN]" in l:
-            cls = "log-warn"
-        else:
-            cls = "log-info"
-        log_html += f'<div class="log-line {cls}">{escape(l)}</div>'
-
-    if not log_html:
-        log_html = '<div class="empty">暂无连接日志</div>'
-
-    opts = [("all", "全部"), ("info", "INFO"), ("warn", "WARN"), ("error", "ERROR")]
-    options_html = "".join(
-        f'<option value="{v}" {"selected" if level==v else ""}>{l}</option>'
-        for v, l in opts
-    )
-
-    return f"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <title>连接日志 — 地震预警</title>
-    <style>
-        :root {{
-            --blue: #007AFF; --red: #FF3B30; --orange: #FF9500;
-            --green: #34C759; --gray: #8E8E93; --gray4: #D1D1D6; --gray6: #F2F2F7;
-            --bg: #F2F2F7; --bg-card: #FFFFFF;
-            --text: #000000; --text2: rgba(60,60,67,0.6); --text3: rgba(60,60,67,0.3);
-            --sep: rgba(60,60,67,0.12);
-            --shadow-sm: 0 1px 3px rgba(0,0,0,0.04);
-            --radius-sm: 8px; --radius-md: 12px; --radius-lg: 16px;
-        }}
-        *, *::before, *::after {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        html {{ font: 100%/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }}
-        body {{ background: var(--bg); color: var(--text); min-height: 100vh; }}
-
-        nav {{
-            position: sticky; top: 0; z-index: 100;
-            background: rgba(242,242,247,0.72);
-            backdrop-filter: blur(20px) saturate(180%);
-            -webkit-backdrop-filter: blur(20px) saturate(180%);
-            border-bottom: 0.5px solid var(--sep);
-        }}
-        .nav-inner {{
-            max-width: 860px; margin: 0 auto; padding: 0 24px;
-            display: flex; align-items: center; justify-content: space-between;
-            height: 52px;
-        }}
-        .nav-brand {{ font-size: 17px; font-weight: 590; letter-spacing: -0.02em; color: var(--red); display: flex; align-items: center; gap: 6px; }}
-        .nav-brand .dot {{ width: 8px; height: 8px; border-radius: 50%; background: var(--red); }}
-        .nav-links {{ display: flex; gap: 2px; }}
-        .nav-link {{ padding: 6px 14px; border-radius: 7px; text-decoration: none; font-size: 14px; font-weight: 450; color: var(--text2); transition: background 0.2s ease; }}
-        .nav-link:hover {{ background: rgba(0,0,0,0.04); color: var(--text); }}
-        .nav-link.active {{ background: rgba(0,0,0,0.08); color: var(--text); font-weight: 510; }}
-
-        .main {{ max-width: 860px; margin: 0 auto; padding: 28px 24px 48px; }}
-
-        .section-header {{
-            display: flex; align-items: center; justify-content: space-between;
-            margin-bottom: 16px;
-        }}
-        .section-title {{ font-size: 22px; font-weight: 590; letter-spacing: -0.02em; color: var(--text); }}
-
-        .filter-bar {{
-            display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
-            background: var(--bg-card); padding: 14px 18px; border-radius: var(--radius-lg);
-            box-shadow: var(--shadow-sm); margin-bottom: 20px;
-        }}
-        .filter-bar label {{ font-size: 13px; font-weight: 450; color: var(--text2); }}
-        .filter-bar select {{
-            padding: 8px 12px; border: 1px solid var(--gray4); border-radius: var(--radius-sm);
-            font-size: 14px; font-family: inherit; color: var(--text);
-            background: var(--bg-card); transition: border-color 0.2s ease, box-shadow 0.2s ease;
-            -webkit-appearance: none; appearance: none;
-        }}
-        .filter-bar select:focus {{
-            outline: none; border-color: var(--blue);
-            box-shadow: 0 0 0 3px rgba(0,122,255,0.15);
-        }}
-
-        .btn {{
-            display: inline-flex; align-items: center; padding: 8px 16px;
-            border-radius: var(--radius-sm); font-size: 13px; font-weight: 500;
-            text-decoration: none; cursor: pointer; border: none;
-            transition: background 0.2s ease, transform 0.1s ease;
-            -webkit-tap-highlight-color: transparent;
-        }}
-        .btn:active {{ transform: scale(0.97); }}
-        .btn-primary {{ background: var(--blue); color: #fff; }}
-        .btn-primary:hover {{ opacity: 0.88; }}
-        .btn-ghost {{ background: rgba(0,0,0,0.04); color: var(--text); }}
-        .btn-ghost:hover {{ background: rgba(0,0,0,0.07); }}
-
-        .log-box {{
-            background: var(--bg-card); border-radius: var(--radius-lg);
-            box-shadow: var(--shadow-sm); padding: 20px;
-            max-height: 70vh; overflow-y: auto;
-            -webkit-overflow-scrolling: touch;
-        }}
-        .log-line {{
-            font-family: "SF Mono", "Menlo", "Monaco", "Consolas", monospace;
-            font-size: 13px; padding: 9px 0; border-bottom: 0.5px solid var(--sep);
-            line-height: 1.5; letter-spacing: -0.01em;
-        }}
-        .log-line:last-child {{ border-bottom: none; }}
-        .log-info {{ color: var(--text2); }}
-        .log-warn {{ color: var(--orange); font-weight: 450; }}
-        .log-error {{ color: var(--red); font-weight: 450; }}
-        .empty {{ text-align: center; color: var(--text2); padding: 60px 20px; font-size: 15px; }}
-
-        @media (prefers-reduced-motion: reduce) {{
-            *, *::before, *::after {{
-                animation-duration: 0.01ms !important; transition-duration: 0.01ms !important;
-            }}
-        }}
-        @media (max-width: 640px) {{
-            .nav-inner {{ padding: 0 16px; }}
-            .nav-link {{ padding: 6px 10px; font-size: 13px; }}
-            .filter-bar {{ flex-direction: column; align-items: flex-start; }}
-            .log-box {{ max-height: 60vh; }}
-        }}
-    </style>
-</head>
-<body>
-    <nav>
-        <div class="nav-inner">
-            <div class="nav-brand"><span class="dot"></span>地震预警</div>
-            <div class="nav-links">
-                <a href="/" class="nav-link">控制台</a>
-                <a href="/map" class="nav-link">地图</a>
-                <a href="/logs" class="nav-link">日志</a>
-                <a href="/logs/ws" class="nav-link active">连接</a>
-            </div>
-        </div>
-    </nav>
-    <div class="main">
-        <div class="section-header">
-            <span class="section-title">连接日志</span>
-            <a href="/logs/ws" class="btn btn-ghost">刷新</a>
-        </div>
-        <form class="filter-bar" method="get" action="/logs/ws">
-            <label>日志级别</label>
-            <select name="level">{options_html}</select>
-            <button type="submit" class="btn btn-primary">筛选</button>
-            <a href="/logs/ws" class="btn btn-ghost">重置</a>
-        </form>
-        <div class="log-box">{log_html}</div>
-    </div>
-</body>
-</html>"""
 
 @app.get("/api/map_data")
 def api_map_data():
@@ -1856,144 +1375,5 @@ def api_map_data():
 
 @app.get("/map", response_class=HTMLResponse)
 def view_map():
-    return """<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <title>预警地图 — 地震预警</title>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <style>
-        :root {
-            --blue: #007AFF; --red: #FF3B30; --orange: #FF9500;
-            --green: #34C759; --gray2: #AEAEB2; --gray4: #D1D1D6;
-            --bg: #F2F2F7; --bg-card: #FFFFFF;
-            --text: #000000; --text2: rgba(60,60,67,0.6); --text3: rgba(60,60,67,0.3);
-            --sep: rgba(60,60,67,0.12);
-            --shadow-lg: 0 8px 30px rgba(0,0,0,0.12);
-            --radius-md: 12px; --radius-lg: 16px;
-        }
-        *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
-        html { font: 100%/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }
-        body { background: var(--bg); color: var(--text); min-height: 100vh; overflow: hidden; }
+    return RedirectResponse("/#/map", status_code=302)
 
-        nav {
-            position: fixed; top: 0; left: 0; right: 0; z-index: 1000; height: 52px;
-            background: rgba(242,242,247,0.72);
-            backdrop-filter: blur(20px) saturate(180%);
-            -webkit-backdrop-filter: blur(20px) saturate(180%);
-            border-bottom: 0.5px solid var(--sep);
-        }
-        .nav-inner {
-            max-width: 100%; margin: 0 auto; padding: 0 24px;
-            display: flex; align-items: center; justify-content: space-between;
-            height: 52px;
-        }
-        .nav-brand { font-size: 17px; font-weight: 590; letter-spacing: -0.02em; color: var(--red); display: flex; align-items: center; gap: 6px; }
-        .nav-brand .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
-        .nav-links { display: flex; gap: 2px; }
-        .nav-link { padding: 6px 14px; border-radius: 7px; text-decoration: none; font-size: 14px; font-weight: 450; color: var(--text2); transition: background 0.2s ease; }
-        .nav-link:hover { background: rgba(0,0,0,0.04); color: var(--text); }
-        .nav-link.active { background: rgba(0,0,0,0.08); color: var(--text); font-weight: 510; }
-
-        #map { width: 100%; height: calc(100vh - 52px); margin-top: 52px; }
-
-        /* Legend — floating card */
-        .legend {
-            position: fixed; bottom: 24px; left: 24px; z-index: 1000;
-            background: rgba(255,255,255,0.82);
-            backdrop-filter: blur(20px) saturate(180%);
-            -webkit-backdrop-filter: blur(20px) saturate(180%);
-            padding: 16px 18px; border-radius: var(--radius-lg);
-            box-shadow: var(--shadow-lg);
-            border: 0.5px solid rgba(255,255,255,0.3);
-        }
-        .legend-title { font-size: 12px; font-weight: 590; color: var(--text2); margin-bottom: 10px; letter-spacing: 0.02em; text-transform: uppercase; }
-        .legend-item { display: flex; align-items: center; gap: 10px; margin: 7px 0; font-size: 13px; font-weight: 450; color: var(--text); }
-        .legend-dot { width: 10px; height: 10px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.8); box-shadow: 0 1px 3px rgba(0,0,0,0.15); }
-        .legend-tri { width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 10px solid; }
-
-        /* Leaflet overrides */
-        .leaflet-popup-content-wrapper {
-            border-radius: var(--radius-md) !important;
-            box-shadow: 0 4px 20px rgba(0,0,0,0.12) !important;
-            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif !important;
-        }
-        .leaflet-popup-content { margin: 12px 16px !important; font-size: 14px; line-height: 1.5; }
-        .leaflet-popup-content b { font-weight: 590; letter-spacing: -0.01em; }
-
-        @media (prefers-reduced-motion: reduce) {
-            *, *::before, *::after {
-                animation-duration: 0.01ms !important; transition-duration: 0.01ms !important;
-            }
-        }
-        @media (max-width: 640px) {
-            .nav-inner { padding: 0 16px; }
-            .nav-link { padding: 6px 10px; font-size: 13px; }
-            .legend { bottom: 16px; left: 12px; padding: 12px 14px; }
-        }
-    </style>
-</head>
-<body>
-    <nav>
-        <div class="nav-inner">
-            <div class="nav-brand"><span class="dot"></span>地震预警</div>
-            <div class="nav-links">
-                <a href="/" class="nav-link">控制台</a>
-                <a href="/map" class="nav-link active">地图</a>
-                <a href="/logs" class="nav-link">日志</a>
-                <a href="/logs/ws" class="nav-link">连接</a>
-            </div>
-        </div>
-    </nav>
-    <div id="map"></div>
-    <div class="legend">
-        <div class="legend-title">图例</div>
-        <div class="legend-item"><div class="legend-dot" style="background:var(--blue);"></div> 监控设备</div>
-        <div class="legend-item"><div class="legend-tri" style="border-bottom-color:var(--red);"></div> 已触发预警</div>
-        <div class="legend-item"><div class="legend-tri" style="border-bottom-color:var(--orange);"></div> 未触发预警</div>
-    </div>
-    <script>
-        var map = L.map('map', { zoomControl: true }).setView([30, 104], 5);
-        L.tileLayer('https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
-            attribution: '&copy; <a href="https://www.amap.com/">高德地图</a>',
-            maxZoom: 18
-        }).addTo(map);
-
-        var deviceIcon = L.divIcon({
-            html: '<div style="background:#007AFF;width:12px;height:12px;border-radius:50%;border:2px solid rgba(255,255,255,0.9);box-shadow:0 2px 6px rgba(0,122,255,0.35);"></div>',
-            iconSize: [12, 12], iconAnchor: [6, 6], className: ''
-        });
-
-        function eqIcon(color) {
-            return L.divIcon({
-                html: '<div style="width:0;height:0;border-left:7px solid transparent;border-right:7px solid transparent;border-bottom:13px solid '+color+';filter:drop-shadow(0 2px 6px rgba(0,0,0,0.2));"></div>',
-                iconSize: [15, 13], iconAnchor: [7, 13], className: ''
-            });
-        }
-
-        fetch('/api/map_data').then(function(r) { return r.json(); }).then(function(data) {
-            var bounds = [];
-
-            data.devices.forEach(function(d) {
-                var m = L.marker([d.lat, d.lng], {icon: deviceIcon}).addTo(map);
-                m.bindPopup('<b>' + d.name + '</b><br><span style="color:rgba(60,60,67,0.6);font-size:12px;">烈度 ' + d.min_intensity + ' – ' + d.max_intensity + '</span>');
-                bounds.push([d.lat, d.lng]);
-            });
-
-            data.earthquakes.forEach(function(e) {
-                var color = e.triggered ? '#FF3B30' : '#FF9500';
-                var m = L.marker([e.lat, e.lng], {icon: eqIcon(color)}).addTo(map);
-                var badge = e.triggered ? ' <span style="background:#FF3B30;color:#fff;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:590;">已触发</span>' : '';
-                m.bindPopup('<b>M' + e.magnitude + ' ' + e.location + '</b>' + badge + '<br><span style="color:rgba(60,60,67,0.6);font-size:12px;">' + e.time + '</span>');
-                bounds.push([e.lat, e.lng]);
-            });
-
-            if (bounds.length > 0) {
-                map.fitBounds(bounds, {padding: [50, 50], maxZoom: 12});
-            }
-        }).catch(function() {});
-    </script>
-</body>
-</html>"""

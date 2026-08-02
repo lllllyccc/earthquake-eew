@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0e14">
+<title>EEW 烈度引擎 · 地震预警控制台</title>
+<link rel="stylesheet" href="/assets/css/app.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+</head>
+<body>
+<nav class="topnav">
+  <div class="nav-inner">
+    <a class="brand" href="#/"><span class="dot"></span>EEW·烈度引擎</a>
+    <div class="links" id="nav-links">
+      <a href="#/" data-route="/">总览</a>
+      <a href="#/lab" data-route="/lab">算法实验室</a>
+      <a href="#/validate" data-route="/validate">残差验证</a>
+      <a href="#/paper" data-route="/paper">论文</a>
+      <a href="#/map" data-route="/map">地图</a>
+      <a href="#/logs" data-route="/logs">日志</a>
+    </div>
+  </div>
+</nav>
+<main id="view"><div class="loading">正在加载…</div></main>
+<div id="modal-root"></div>
+<div id="toast-root"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script src="/assets/js/app.js"></script>
+</body>
+</html>
