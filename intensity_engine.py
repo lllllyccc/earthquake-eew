@@ -130,6 +130,9 @@ SUBDUCTION_PRIOR_MAG = float(os.environ.get("EEW_SUBDUCTION_PRIOR_MAG", "7.0")) 
 SUBDUCTION_PRIOR_BOOST = float(os.environ.get("EEW_SUBDUCTION_PRIOR_BOOST", "20.0"))  # 俯冲逆冲候选先验倍率
 KAPPA_MIN = float(os.environ.get("EEW_KAPPA_MIN", "2.0"))                        # 包络系数 κ 下限（用户确认 2.0）
 KAPPA_MAX = float(os.environ.get("EEW_KAPPA_MAX", "2.5"))                        # 特大地震包络系数上限
+# 学术模式：关闭产品层人为控制（远场无感置零、最坏候选抬升），
+# 烈度按 GB/T 17742-2020 原始映射并取无感下限 1.0；默认关闭（产品模式）
+ACADEMIC_INTENSITY = os.environ.get("EEW_ACADEMIC_INTENSITY", "0") in ("1", "true", "yes", "on")
 KAPPA_M_MIN = float(os.environ.get("EEW_KAPPA_M_MIN", "6.5"))                    # κ(M) 过渡起始震级
 KAPPA_M_MAX = float(os.environ.get("EEW_KAPPA_M_MAX", "8.5"))                    # κ(M) 过渡终点震级
 AZIMUTH_SIGMA_DEG = float(os.environ.get("EEW_AZIMUTH_SIGMA_DEG", "15"))         # 方位不确定度（度），用于径向兜底线源
@@ -189,6 +192,7 @@ _ENGINE_CFG = {
     "R_SIGMA_EARLY_ADD": ("R_SIGMA_EARLY_ADD", "EEW_R_SIGMA_EARLY_ADD"),
     "FAULT_CANDIDATE_MAX_GRID": ("FAULT_CANDIDATE_MAX_GRID", "EEW_FAULT_CANDIDATE_MAX_GRID"),
     "SOURCE_MIX_CONSERVATIVE": ("SOURCE_MIX_CONSERVATIVE", "EEW_SOURCE_MIX_CONSERVATIVE"),
+    "ACADEMIC_INTENSITY": ("ACADEMIC_INTENSITY", "EEW_ACADEMIC_INTENSITY"),
     "PGV_CORR": ("PGV_CORR", "EEW_PGV_CORR"),
     "PGV_CORR_SCALE": ("PGV_CORR_SCALE", "EEW_PGV_CORR_SCALE"),
     "PGV_CORR_MODE": ("PGV_CORR_MODE", "EEW_PGV_CORR_MODE"),
@@ -1429,7 +1433,8 @@ def pgv_correction_vec(region, r_eff_arr, vs30s, depth=0.0):
 # ==================== 主入口 ====================
 def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                        zone=None, vs30=None, axis="long", mag_ms=None, event_time=None,
-                       report_no=None, is_final=False, region=None, event_key=None):
+                       report_no=None, is_final=False, region=None, event_key=None,
+                       academic=None):
     """单点烈度评估。
 
     参数:
@@ -1452,8 +1457,9 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
       断层候选来自 GEM 全球活动断层（多候选概率加权，机制解命中时覆盖）；
       包络系数 κ(M) 下限 2.0、M>=8.5 到 2.5（smoothstep 过渡）；
       未命中断层时按区域断层走向做方位不确定度椭圆兜底，无先验则纯径向。
-      深源修正（连续过渡）：60~100km 主修正区间，30~120km 为深源不确定度标记区间。
+    深源修正（连续过渡）：60~100km 主修正区间，30~120km 为深源不确定度标记区间。
     """
+    academic = ACADEMIC_INTENSITY if academic is None else bool(academic)
     dist = calculate_distance(eq_lat, eq_lng, target_lat, target_lng)
     rhyp = math.sqrt(dist ** 2 + depth ** 2)
     m = float(mag_ms if mag_ms is not None else mag)
@@ -1557,7 +1563,8 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                                                report_no=report_no, is_final=is_final,
                                                amp_pgv=amp_pgv, sigma_source_cand=sigma_source_cand)
         return _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
-                       0.0, 0.0, 0.0, 0.0, 0.0, far_field=r_used > FAR_FIELD_KM, truncated=True,
+                       1.0 if academic else 0.0, 0.0, 0.0, 0.0, 0.0,
+                       far_field=r_used > FAR_FIELD_KM, truncated=True,
                        r_used=r_used, source_model=source_model, rupture=rupture,
                        envelope=envelope, strike=strike, fault_name=fault_name, deep_event=deep_event,
                        w=w, vs30_source=vs30_source, zone_blend=zone_blend, zone_neighbor=zone_neighbor,
@@ -1568,7 +1575,9 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                        sigma_m=sigma_mag_used(report_no, is_final),
                        sigma_r=sigma_r_km(r_used, float(depth), report_no),
                        region=region_used, pgv_correction=pgv_delta,
-                       source_conflict=source_conflict, pgv_bias_event=pgv_bias_event)
+                       source_conflict=source_conflict, pgv_bias_event=pgv_bias_event,
+                       academic=academic, pga_academic=0.0, pgv_academic=0.0,
+                       intensity_academic=1.0)
 
     # ---- 逐候选地震动概率加权：lgY_mix = Σ p_i·lgY_i（候选数=1 时退化为线源） ----
     if cand_r_list is not None:
@@ -1595,12 +1604,12 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
             i_mix_exp += p_i * i_i
             i_vals.append((p_i, i_i))
         sigma_source_cand = math.sqrt(sum(p * (i - i_mix_exp) ** 2 for p, i in i_vals))
-        # 保守混合：β·期望值 + (1−β)·最坏候选（对数域），避免概率摊平削弱近场最不利情况
-        if SOURCE_MIX_CONSERVATIVE < 1.0:
-            lg_pga_self = (SOURCE_MIX_CONSERVATIVE * lg_pga_self
-                           + (1.0 - SOURCE_MIX_CONSERVATIVE) * lg_pga_max)
-            lg_pgv_self = (SOURCE_MIX_CONSERVATIVE * lg_pgv_self
-                           + (1.0 - SOURCE_MIX_CONSERVATIVE) * lg_pgv_max)
+        # 保守混合：β·期望值 + (1−β)·最坏候选（对数域），避免概率摊平削弱近场最不利情况；
+        # 学术模式下 β=1（纯概率期望），去掉产品层“宁过勿漏”的最坏候选抬升
+        mix_beta = 1.0 if academic else SOURCE_MIX_CONSERVATIVE
+        if mix_beta < 1.0:
+            lg_pga_self = mix_beta * lg_pga_self + (1.0 - mix_beta) * lg_pga_max
+            lg_pgv_self = mix_beta * lg_pgv_self + (1.0 - mix_beta) * lg_pgv_max
         pga_rock = 10.0 ** lg_pga_self
         pgv_rock = 10.0 ** lg_pgv_self
     else:
@@ -1645,10 +1654,17 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
 
     far_field = r_used > FAR_FIELD_KM
     truncated = far_field and pga < PGA_FLOOR_CM_S2 and pgv < PGV_FLOOR_CM_S
-    if truncated:
+    pga_phys, pgv_phys = pga, pgv
+    if truncated and not academic:
         pga = pgv = 0.0
 
     intensity, ia, iv = gb17742_intensity(pga, pgv)
+    # 学术烈度：保留物理外推值（不置零），无感按国标仪器烈度下限 1.0
+    intensity_academic, ia_ac, iv_ac = gb17742_intensity(pga_phys, pgv_phys)
+    intensity_academic = max(1.0, intensity_academic)
+    if academic:
+        intensity, ia, iv = intensity_academic, ia_ac, iv_ac
+        pga, pgv = pga_phys, pgv_phys
     sigma, sigma_components = _sigma_total(m, r_used, zone_used, vs30_source, source_model,
                                            deep_event, far_field, amp, axis=axis,
                                            depth=float(depth),
@@ -1667,7 +1683,9 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                    sigma_m=sigma_mag_used(report_no, is_final),
                    sigma_r=sigma_r_km(r_used, float(depth), report_no),
                    region=region_used, pgv_correction=pgv_delta,
-                   source_conflict=source_conflict, pgv_bias_event=pgv_bias_event)
+                   source_conflict=source_conflict, pgv_bias_event=pgv_bias_event,
+                   academic=academic, pga_academic=pga_phys, pgv_academic=pgv_phys,
+                   intensity_academic=intensity_academic)
 
 
 def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
@@ -1678,7 +1696,11 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
             kappa=2.0, fault_candidates=None, mechanism_used=None,
             sigma_total=None, sigma_components=None, amp_pgv=None,
             sigma_source_candidates=0.0, sigma_m=None, sigma_r=None,
-            region=None, pgv_correction=0.0, source_conflict=False, pgv_bias_event=0.0):
+            region=None, pgv_correction=0.0, source_conflict=False, pgv_bias_event=0.0,
+            academic=False, pga_academic=None, pgv_academic=None, intensity_academic=None):
+    pga_academic = pga if pga_academic is None else pga_academic
+    pgv_academic = pgv if pgv_academic is None else pgv_academic
+    intensity_academic = intensity if intensity_academic is None else intensity_academic
     sigma = sigma_total if sigma_total is not None else ZONE_SIGMA.get(zone_used, 0.6)
     sigma_components = dict(sigma_components or {}) if sigma_components else {
         "att": round(ZONE_SIGMA.get(zone_used, 0.6), 3), "mag": 0.0, "dist": 0.0,
@@ -1729,10 +1751,14 @@ def _result(dist, rhyp, zone_used, vs30_used, amp, ml_res,
         (" deg=" + ",".join(degraded)) if degraded else "")
     return {
         "intensity": round(intensity, 2),
+        "intensity_academic": round(intensity_academic, 2),
         "ia": round(ia, 2),
         "iv": round(iv, 2),
         "pga_cm_s2": round(pga, 4),
         "pgv_cm_s": round(pgv, 4),
+        "pga_academic": round(pga_academic, 4),
+        "pgv_academic": round(pgv_academic, 4),
+        "academic": bool(academic),
         "zone": zone_used,
         "zone_blend": round(zone_blend, 3),
         "zone_neighbor": zone_neighbor,
@@ -1865,14 +1891,16 @@ def prune_bounds(mag, eq_lat, eq_lng, depth, pad_deg=0.3, event_time=None):
 
 # ==================== 网格化批量计算 ====================
 def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
-                   res_km=5.0, zone=None, vs30_grid=None, event_time=None, event_key=None):
+                   res_km=5.0, zone=None, vs30_grid=None, event_time=None, event_key=None,
+                   academic=None):
     """网格化批量烈度（NumPy 向量化；numpy 缺失时回退纯 Python 循环）。
     返回 (numpy 2D 数组 [rows][cols], dict 元信息)。
     中心点纬度跨度固定为 res_km 对应的度数，经度按纬度缩放，保证网格近似等距。
     """
     if not _HAS_NUMPY:
         return _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
-                                  res_km, zone, event_time)
+                                  res_km, zone, event_time, academic=academic)
+    academic = ACADEMIC_INTENSITY if academic is None else bool(academic)
 
     lat_step = res_km / 111.0
     lng_step = res_km / (111.0 * math.cos(math.radians((lat1 + lat2) / 2.0))) if abs(lat1 + lat2) < 180 else res_km / 111.0
@@ -1999,9 +2027,10 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
             lg_pgv += p_i * lgv_i
             lg_pga_max = np.maximum(lg_pga_max, lgp_i)
             lg_pgv_max = np.maximum(lg_pgv_max, lgv_i)
-        if SOURCE_MIX_CONSERVATIVE < 1.0:
-            lg_pga = SOURCE_MIX_CONSERVATIVE * lg_pga + (1.0 - SOURCE_MIX_CONSERVATIVE) * lg_pga_max
-            lg_pgv = SOURCE_MIX_CONSERVATIVE * lg_pgv + (1.0 - SOURCE_MIX_CONSERVATIVE) * lg_pgv_max
+        mix_beta = 1.0 if academic else SOURCE_MIX_CONSERVATIVE
+        if mix_beta < 1.0:
+            lg_pga = mix_beta * lg_pga + (1.0 - mix_beta) * lg_pga_max
+            lg_pgv = mix_beta * lg_pgv + (1.0 - mix_beta) * lg_pgv_max
         pga_rock = 10.0 ** lg_pga
         pgv_rock = 10.0 ** lg_pgv
         if (blend_w < 1.0).any():
@@ -2024,7 +2053,7 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
         rock = (pga_rock, pgv_rock)
     intensity = _vectorized_pipeline(m, r_used, vs, zone_idx, depth=float(depth),
                                      blend_w=blend_w, blend_neigh=blend_neigh, rock=rock,
-                                     pgv_corr=pgv_delta_arr)
+                                     pgv_corr=pgv_delta_arr, academic=academic)
     intensity[~active] = 0.0
     intensity = intensity.reshape(LATS.shape)
     return intensity, {
@@ -2032,6 +2061,7 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
         "rows": int(LATS.shape[0]), "cols": int(LATS.shape[1]),
         "res_km": res_km,
         "source_model": src_model,
+        "academic": academic,
         "prune_radius_km": round(rmax, 1),
         "envelope_factor": round(envelope_factor(m), 3),
         "fault_candidates": [
@@ -2105,7 +2135,8 @@ def _atten_vec(zone, mag, r_used_km, mask):
 
 
 def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0,
-                         blend_w=None, blend_neigh=None, rock=None, pgv_corr=None):
+                         blend_w=None, blend_neigh=None, rock=None, pgv_corr=None,
+                         academic=False):
     """网格最终管线：rock=None 时按 r_used 内部衰减+边界混合（无候选/旧路径）；
     rock=(pga_rock, pgv_rock) 时由调用方传入逐候选混合后的 rock 地震动。"""
     amp = _site_factor_vec(vs30s)
@@ -2148,19 +2179,22 @@ def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0,
             pga = np.minimum(pga, PGA_MAX_CM_S2)
     far = r_used_km > FAR_FIELD_KM
     trunc = far & (pga < PGA_FLOOR_CM_S2) & (pgv < PGV_FLOOR_CM_S)
-    pga[trunc] = 0.0
-    pgv[trunc] = 0.0
+    if not academic:
+        pga[trunc] = 0.0
+        pgv[trunc] = 0.0
     pga_si = np.maximum(pga / 100.0, 1e-9)
     pgv_si = np.maximum(pgv / 100.0, 1e-9)
     ia = 3.17 * np.log10(pga_si) + 6.59
     iv = 3.00 * np.log10(pgv_si) + 9.77
     diff_ok = np.abs(ia - iv) <= 1.0
     intensity = np.where(diff_ok, (ia + iv) / 2.0, np.maximum(ia, iv))
-    return np.clip(intensity, INTENSITY_FLOOR, 12.0)
+    return np.clip(intensity, 1.0 if academic else INTENSITY_FLOOR, 12.0)
 
 
-def _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2, res_km, zone, event_time=None):
+def _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2, res_km, zone,
+                       event_time=None, academic=None):
     """numpy 缺失时的纯 Python 网格回退（功能一致，性能较慢）"""
+    academic = ACADEMIC_INTENSITY if academic is None else bool(academic)
     lat_step = res_km / 111.0
     lng_step = res_km / (111.0 * math.cos(math.radians((lat1 + lat2) / 2.0)))
     lat1, lat2 = min(lat1, lat2), max(lat1, lat2)
@@ -2171,13 +2205,15 @@ def _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2, res_k
         row = []
         lng = lng1
         while lng <= lng2 + 1e-9:
-            r = estimate_intensity(mag, eq_lat, eq_lng, depth, lat, lng, zone=zone, event_time=event_time)
+            r = estimate_intensity(mag, eq_lat, eq_lng, depth, lat, lng, zone=zone,
+                                   event_time=event_time, academic=academic)
             row.append(r["intensity"])
             lng += lng_step
         rows.append(row)
         cols.append(len(row))
         lat += lat_step
-    return rows, {"rows": len(rows), "cols": cols[0] if cols else 0, "res_km": res_km}
+    return rows, {"rows": len(rows), "cols": cols[0] if cols else 0,
+                  "res_km": res_km, "academic": academic}
 
 
 if __name__ == "__main__":

@@ -298,11 +298,16 @@ function labCalc(body) {
           <option value="3">第 3 报</option><option value="4">第 4 报</option><option value="5">最终报</option>
         </select></div>
         <div class="fg"><label>事件时间 (unix, 可选)</label><input id="lc-et" type="number" placeholder="留空跳过机制解匹配"></div>
+        <div class="fg"><label>计算模式</label><select id="lc-mode">
+          <option value="product">产品模式（默认）</option>
+          <option value="academic">学术模式</option>
+        </select></div>
       </div>
       <div class="form-actions">
         <button class="btn primary" id="lc-run">开始计算</button>
         <button class="btn ghost" id="lc-fill">填充: 汶川→北川</button>
       </div>
+      <div class="hint-text" style="margin-top:10px;">产品模式：远场无感置 0、叠加最坏候选保守抬升（宁过勿漏）。学术模式：保留物理外推值、去掉最坏候选抬升，无感按国标取 1.0——两种烈度都会展示，便于对照。</div>
     </section>
     <section class="card" id="lc-result"><div class="empty">输入参数后点击「开始计算」，展示完整算法链路。</div></section>
   </div>`;
@@ -314,6 +319,7 @@ function labCalc(body) {
     if ($('#lc-vs30').value) q.set('vs30', $('#lc-vs30').value);
     if ($('#lc-report').value) q.set('report_no', $('#lc-report').value);
     if ($('#lc-et').value) q.set('event_time', $('#lc-et').value);
+    if ($('#lc-mode').value === 'academic') q.set('academic', '1');
     $('#lc-result').innerHTML = '<div class="empty">计算中…</div>';
     try {
       const r = await api('/api/engine/detail?' + q.toString());
@@ -355,8 +361,11 @@ function renderDetail(r) {
       <span class="badge ${r.intensity >= 6 ? 'off' : (r.intensity >= 3 ? 'mid' : 'on')}">${esc(r.intensity_control || '')}</span>
     </div>
     <div class="metric-grid">
+      ${m('学术烈度 I*', r.intensity_academic === null || r.intensity_academic === undefined ? '—' : fmt(r.intensity_academic), r.academic ? 'hl' : '')}
+      ${m('计算模式', r.academic ? '学术' : '产品')}
       ${m('PGA (cm/s²)', fmt(r.pga_cm_s2), 'hl')}
       ${m('PGV (cm/s)', fmt(r.pgv_cm_s))}
+      ${m('PGA* 物理值', fmt(r.pga_academic))}
       ${m('I_A', fmt(r.ia))} ${m('I_V', fmt(r.iv))}
       ${m('R_epi', fmt(r.dist_km) + ' km')} ${m('R_hyp', fmt(r.rhyp_km) + ' km')}
       ${m('R_eff', fmt(r.r_used_km) + ' km')}
@@ -411,6 +420,10 @@ function labGrid(body) {
           <option value="auto">自动剪枝</option>
           <option value="manual">自定义</option>
         </select></div>
+        <div class="fg"><label>计算模式</label><select id="lg-mode">
+          <option value="product">产品模式</option>
+          <option value="academic">学术模式</option>
+        </select></div>
         <div class="fg"><label>西南纬 / 东北纬</label><input id="lg-lat1" type="number" step="0.1" placeholder="lat1" disabled><input id="lg-lat2" type="number" step="0.1" placeholder="lat2" disabled style="margin-top:4px;"></div>
         <div class="fg"><label>西南经 / 东北经</label><input id="lg-lng1" type="number" step="0.1" placeholder="lng1" disabled><input id="lg-lng2" type="number" step="0.1" placeholder="lng2" disabled style="margin-top:4px;"></div>
       </div>
@@ -442,6 +455,7 @@ function labGrid(body) {
       q.set('lat1', $('#lg-lat1').value); q.set('lat2', $('#lg-lat2').value);
       q.set('lng1', $('#lg-lng1').value); q.set('lng2', $('#lg-lng2').value);
     }
+    if ($('#lg-mode').value === 'academic') q.set('academic', '1');
     const box = $('#grid-map');
     box.innerHTML = '<div class="empty">计算中…</div>';
     try {

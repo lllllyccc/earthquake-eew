@@ -350,6 +350,25 @@ def main():
         failed += 1
         print("台站对照库冒烟: FAIL (%s)" % e)
 
+    # ---- 学术模式：去除产品层控制，尽量反映真实学术烈度 ----
+    rp = ie.estimate_intensity(5.1, 28.56, 104.68, 5, 26.5509, 101.7467)
+    ra = ie.estimate_intensity(5.1, 28.56, 104.68, 5, 26.5509, 101.7467, academic=True)
+    ok_ac = (rp["intensity"] == 0.0 and rp["truncated"] and
+             ra["intensity"] == 1.0 and ra["truncated"] and
+             ra["pga_cm_s2"] > 0 and abs(ra["intensity_academic"] - 1.0) < 1e-9 and
+             ra["academic"] and rp["academic"] is False)
+    failed += 0 if ok_ac else 1
+    print("学术模式(远场M5.1@364km): 产品I=%.2f 学术I=%.2f PGA_acad=%.3f tr=%s -> %s" % (
+        rp["intensity"], ra["intensity"], ra["pga_academic"], ra["truncated"],
+        "PASS" if ok_ac else "FAIL"))
+
+    rp2 = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.82, 104.46, vs30=600)
+    ra2 = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.82, 104.46, vs30=600, academic=True)
+    ok_ac2 = ra2["intensity"] < rp2["intensity"] and 7.0 <= ra2["intensity"] <= 7.9
+    failed += 0 if ok_ac2 else 1
+    print("学术模式(汶川北川,去除最坏候选抬升): 产品I=%.2f 学术I=%.2f -> %s" % (
+        rp2["intensity"], ra2["intensity"], "PASS" if ok_ac2 else "FAIL"))
+
     print("\n%s" % ("全部通过" if failed == 0 else "存在 %d 项失败" % failed))
     sys.exit(1 if failed else 0)
 

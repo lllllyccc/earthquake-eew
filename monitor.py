@@ -743,7 +743,7 @@ def api_status():
 def api_intensity_grid(mag: float, lat: float, lng: float, depth: float = 0,
                        lat1: float = None, lng1: float = None,
                        lat2: float = None, lng2: float = None,
-                       res_km: float = 10.0, half_deg: float = 3.0):
+                       res_km: float = 10.0, half_deg: float = 3.0, academic: int = 0):
     """网格化烈度批量计算（GB18306-2015 四分区衰减 + GB/T 17742-2020 仪器烈度）。
     不传 lat1/lng1/lat2/lng2 时按动态剪枝边界生成（M<7 圆形；M>=7 沿破裂走向膨胀矩形）。
     网格点数上限 40000，超出自动调粗分辨率，防止内存/响应超限。"""
@@ -756,7 +756,8 @@ def api_intensity_grid(mag: float, lat: float, lng: float, depth: float = 0,
         est = max(1, int((lat2 - lat1) * 111.0 / res_km)) * max(1, int((lng2 - lng1) * 111.0 / res_km))
         if est > 40000:
             res_km = res_km * (est / 40000.0) ** 0.5
-        grid, meta = engine_grid_intensity(mag, lat, lng, depth, lat1, lng1, lat2, lng2, res_km=res_km)
+        grid, meta = engine_grid_intensity(mag, lat, lng, depth, lat1, lng1, lat2, lng2,
+                                           res_km=res_km, academic=bool(academic))
         res = dict(meta)
         res["magnitude"] = mag
         res["depth"] = depth
@@ -816,7 +817,7 @@ def api_engine_params():
 @app.get("/api/engine/detail")
 def api_engine_detail(mag: float, lat: float, lng: float, tlat: float, tlng: float,
                       depth: float = 0, vs30: float = 0, event_time: float = 0,
-                      report_no: int = 0, is_final: int = 0):
+                      report_no: int = 0, is_final: int = 0, academic: int = 0):
     """单点完整计算链路（算法实验室展示用）。"""
     try:
         res = engine_estimate_intensity(
@@ -825,6 +826,7 @@ def api_engine_detail(mag: float, lat: float, lng: float, tlat: float, tlng: flo
             event_time=event_time or None,
             report_no=report_no or None,
             is_final=bool(is_final),
+            academic=bool(academic),
         )
         return _json_safe(res)
     except Exception as e:

@@ -67,7 +67,9 @@ The two estimates are averaged when they differ by ≤1 degree, and the final re
 - A **measured station PGA/PGV library** is maintained: 10 events / 1,494 stations / 1,559 records, including Tohoku 2011 K-NET/KiK-net (1,204 stations), Turkey 2023 ×2 (337 stations), Nepal 2015 NEIC, and Chinese strong-motion records from the literature (Lushan 51BXD 1005 cm/s², Maduo Dawu, Wenchuan Wolong + Qingping, Luding T2471, Changning).
 - Residual decomposition drives a **region × distance segment semi-correction** (JP/TR mid-to-far field up by half; near field and deep events untouched), plus an **event-level δ_event shadow calibration** hook (early stations only; stations with R<100 km are excluded to avoid near-field geometric artifacts).
 - Results: event-averaged log-PGA bias **+0.03** (n=1545); PGV systematic under-prediction **+0.21** after correction (n=1537); China has 6 PGA samples (only 2 with PGV), so the CN correction stays 0 for now.
-- Regression suite: **38/38 PASS**; great-earthquake checks: GEM weighted strikes **4/4 PASS** (Turkey 2023×2, Nepal 2015, Tohoku 2011), with city-level checks at **FAIL=1 (only the known conservative over-estimate at Pokhara) / WARN=0**.
+- Regression suite: **40/40 PASS**; great-earthquake checks: GEM weighted strikes **4/4 PASS** (Turkey 2023×2, Nepal 2015, Tohoku 2011), with city-level checks at **FAIL=1 (only the known conservative over-estimate at Pokhara) / WARN=0**.
+
+> **Academic mode (optional)**: the default "product mode" applies two artificial controls — far-field no-feel truncation to 0, and a 60% worst-case-candidate boost (better to over-warn). Setting `EEW_ACADEMIC_INTENSITY=1` (or choosing "academic mode" in the Algorithm Lab) keeps the physical extrapolated values, removes the worst-case boost, and returns 1.0 (no-feel) as the lower bound per the national standard, so the computed intensity stays closer to the academic definition. Both `intensity` (product) and `intensity_academic` are always returned side by side.
 
 ### 7) Performance
 
