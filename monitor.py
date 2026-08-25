@@ -1131,10 +1131,12 @@ def _push_server_status():
 
 
 @app.post("/update/{loc_id}")
-def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...), panel_url: str = Form("")):
+def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...), panel_url: str = Form(""), name: str = Form(None)):
     cfgs = load_config()
     for c in cfgs:
         if c["id"] == loc_id:
+            if name is not None and name.strip():
+                c["name"] = name.strip()  # 前端编辑表单会提交 name，此前被静默忽略导致改名丢失
             c["MY_LAT"] = lat
             c["MY_LNG"] = lng
             c["MIN_INTENSITY"] = min_intensity
@@ -1301,7 +1303,9 @@ def event_detail(name: str = "", loc: str = "", mag: float = 0, lat: float = 0, 
         "push": datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else "—",
         "arrive": datetime.fromtimestamp(ts + cd).strftime("%H:%M:%S") if ts and cd else "—",
     }
-    return HTMLResponse(EVENT_PAGE_HTML.replace("__DATA__", json.dumps(data, ensure_ascii=False)))
+    # 转义 "</" 防止 JSON 内容闭合 <script> 标签注入（XSS）：JSON 合法且 JS 语义不变
+    payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    return HTMLResponse(EVENT_PAGE_HTML.replace("__DATA__", payload))
 
 
 EVENT_LOG_PATH = os.path.expanduser("~/earthquake-eew/earthquake_events.json")
@@ -1327,9 +1331,12 @@ def log_earthquake_event(event_data, results):
         }
         events.append(event)
         events = events[-500:]
-        
-        with open(EVENT_LOG_PATH, "w", encoding="utf-8") as f:
+
+        # 原子写：先落临时文件再替换，避免 /api/events 读到写一半的 JSON
+        tmp_path = EVENT_LOG_PATH + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(events, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, EVENT_LOG_PATH)
     except Exception as e:
         logger.error("记录地震事件失败: %s", e)
 

@@ -29,14 +29,24 @@ SNAPSHOT_PATH = os.environ.get("EEW_STATION_SNAPSHOT",
 _EMPTY = {"events": [], "stations": [], "records": []}
 
 
-def load_db(path=DB_PATH):
-    """读取对照库；文件不存在或损坏时返回空结构。"""
+class StationObsCorruptError(RuntimeError):
+    """对照库 JSON 损坏。写入路径必须抛出此异常，防止以空库覆盖真实观测数据。"""
+
+
+def load_db(path=DB_PATH, strict=False):
+    """读取对照库；文件不存在时返回空结构。
+    文件存在但损坏时：strict=True 抛 StationObsCorruptError（写入前校验用）；
+    strict=False 打印告警并返回空结构（只读分析用）。"""
     if not os.path.exists(path):
         return {"events": [], "stations": [], "records": []}
     try:
         with open(path, "r", encoding="utf-8") as f:
             db = json.load(f)
-    except Exception:
+    except Exception as e:
+        msg = "[station_obs] 对照库损坏，已拒绝加载 (%s): %s" % (path, e)
+        if strict:
+            raise StationObsCorruptError(msg)
+        print(msg)
         return {"events": [], "stations": [], "records": []}
     for k in ("events", "stations", "records"):
         if not isinstance(db.get(k), list):
@@ -45,9 +55,14 @@ def load_db(path=DB_PATH):
 
 
 def save_db(db, path=DB_PATH):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    # 原子写：先落临时文件再替换，避免进程中断留下半截 JSON
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(db, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
 
 
 def upsert(db, key, item):
@@ -61,7 +76,7 @@ def upsert(db, key, item):
 
 
 def add_event(event_id, name, lat, lng, mag, depth=0, time_epoch=None, source="", db_path=DB_PATH):
-    db = load_db(db_path)
+    db = load_db(db_path, strict=True)  # 损坏时抛异常，绝不以空库覆盖
     upsert(db, "events", {
         "id": event_id, "name": name, "lat": float(lat), "lng": float(lng),
         "mag": float(mag), "depth": float(depth),
@@ -72,7 +87,7 @@ def add_event(event_id, name, lat, lng, mag, depth=0, time_epoch=None, source=""
 
 
 def add_station(station_id, name, lat, lng, vs30=None, network="", db_path=DB_PATH):
-    db = load_db(db_path)
+    db = load_db(db_path, strict=True)  # 损坏时抛异常，绝不以空库覆盖
     upsert(db, "stations", {
         "id": station_id, "name": name, "lat": float(lat), "lng": float(lng),
         "vs30": float(vs30) if vs30 else None, "network": network,
@@ -82,7 +97,7 @@ def add_station(station_id, name, lat, lng, vs30=None, network="", db_path=DB_PA
 
 def add_record(event_id, station_id, pga_cm_s2=None, pgv_cm_s=None, intensity_obs=None,
                source_ref="", confidence="verified", record_id=None, db_path=DB_PATH):
-    db = load_db(db_path)
+    db = load_db(db_path, strict=True)  # 损坏时抛异常，绝不以空库覆盖
     rid = record_id or ("%s@%s" % (event_id, station_id))
     upsert(db, "records", {
         "id": rid, "event_id": event_id, "station_id": station_id,

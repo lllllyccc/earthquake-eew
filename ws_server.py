@@ -3,7 +3,7 @@
 独立 WebSocket 地震数据采集服务
 连接 wolfx.jp / P2P / USGS，计算预警并通过 HTTP 写入 monitor.py 的共享状态
 """
-import json, math, time, socket, logging, threading, requests, os, sys, traceback
+import json, math, time, socket, logging, threading, requests, os, sys, traceback, queue
 from datetime import datetime
 from urllib.parse import urlencode
 from websocket import create_connection
@@ -65,18 +65,37 @@ def is_eew_type(msg_type):
     return msg_type == "eew" or (isinstance(msg_type, str) and msg_type.endswith("_eew"))
 
 # ==== 共享状态（通过 HTTP API 读写） ====
-class SharedState:
-    @staticmethod
-    def update_status(data):
+# 状态上报走后台队列异步执行：monitor 重启/无响应时不再阻塞 EEW 采集主循环
+# （此前每条消息同步 POST 重试最长可阻塞 ~33 秒，属预警链路实打实的延迟）
+_status_queue = queue.Queue(maxsize=200)
+
+def _status_report_worker():
+    while True:
+        data = _status_queue.get()
+        if not data:
+            continue
         for attempt in range(5):
             try:
                 requests.post(f"http://127.0.0.1:{MONITOR_PORT}/api/ws_status", json=data, timeout=5)
-                return
+                break
             except Exception:
                 if attempt < 4:
                     time.sleep(2)
-        logger.warning("更新状态失败(重试5次)")
-    
+        else:
+            logger.warning("更新状态失败(重试5次): %s", ",".join(list(data.keys())[:4]))
+
+class SharedState:
+    @staticmethod
+    def update_status(data):
+        try:
+            _status_queue.put_nowait(dict(data))  # 队列满时丢弃最旧状态更新，绝不阻塞采集
+        except queue.Full:
+            try:
+                _status_queue.get_nowait()
+                _status_queue.put_nowait(dict(data))
+            except Exception:
+                pass
+
     @staticmethod
     def get_config():
         try:
@@ -84,6 +103,30 @@ class SharedState:
             return r.json() if r.status_code == 200 else []
         except Exception:
             return []
+
+# ==== 备用源接管标记（backup_active）生命周期 ====
+# 此前 backup_active 只在 wolfx 重连成功时被清 False：一旦"主源断开→P2P 标记接管→P2P 也死"，
+# 标记永久卡 True，status_reporter 的数据静默告警被无限期压制。改为各备用源声明/释放自己的接管权。
+_backup_lock = threading.Lock()
+_backup_source = {"name": None}   # None | "P2P" | "USGS"
+
+def _claim_backup(name):
+    """备用源连接可用时声明接管（优先级 P2P > USGS）。"""
+    with _backup_lock:
+        cur = _backup_source["name"]
+        if name == "USGS" and cur == "P2P":
+            return
+        _backup_source["name"] = name
+    SharedState.update_status({"backup_active": True, "backup_source": name,
+                               "last_check": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+
+def _release_backup(name):
+    """备用源断开时仅释放自己持有的标记；他人持有时不动。"""
+    with _backup_lock:
+        if _backup_source["name"] != name:
+            return
+        _backup_source["name"] = None
+    SharedState.update_status({"backup_active": False, "backup_source": ""})
 
 # ==== 计算函数 ====
 def calculate_distance(lat1, lng1, lat2, lng2):
@@ -218,16 +261,29 @@ def log_earthquake_event(event_data, results, is_final=False):
         }
         events.append(event)
         events = events[-500:]
-        with open(EVENT_LOG_PATH, "w", encoding="utf-8") as f:
+        # 原子写：先落临时文件再替换，避免 monitor 侧 /api/events 读到写一半的 JSON
+        tmp_path = EVENT_LOG_PATH + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(events, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, EVENT_LOG_PATH)
     except Exception as e:
         logger.error("记录地震事件失败: %s", e)
 
 # ==== 地震事件处理 ====
-processed_events = set()
+processed_events = {}   # 去重表（dict 保持插入序，便于淘汰最旧条目）
 MAX_PROCESSED = 1000
 _trigger_log = {}   # event_key -> set(已推送策略名)，用于“后续报重算但不重复推送”
 _event_state = {}   # event_key -> {"mag": 当前采用震级, "reports": 报次}
+
+
+def _evict_oldest(d, cap):
+    """超过容量时按插入序淘汰最旧的 1/4 条目。
+    此前是整表 clear()：极端情况下进行中的事件会因去重记录被清空而重复推送。"""
+    if len(d) <= cap:
+        return
+    drop = len(d) - cap + max(1, cap // 4)
+    for k in list(d.keys())[:drop]:
+        d.pop(k, None)
 
 
 def _should_push(key, strategy_name):
@@ -238,8 +294,7 @@ def _should_push(key, strategy_name):
     if strategy_name in pushed:
         return False
     pushed.add(strategy_name)
-    if len(_trigger_log) > 500:
-        _trigger_log.clear()
+    _evict_oldest(_trigger_log, 500)
     return True
 
 def process_eqlist(event_data):
@@ -254,9 +309,8 @@ def process_eqlist(event_data):
             if event_id:
                 if event_id in processed_events:
                     continue
-                processed_events.add(event_id)
-                if len(processed_events) > MAX_PROCESSED:
-                    processed_events.clear()
+                processed_events[event_id] = True
+                _evict_oldest(processed_events, MAX_PROCESSED)
 
             eq_lat = parse_magnitude(eq.get("latitude", 0))
             eq_lng = parse_magnitude(eq.get("longitude", 0))
@@ -299,7 +353,9 @@ def process_eqlist(event_data):
                     "rupture_km": ires["rupture_km"],
                     "triggered": False,  # 列表数据仅记录，不触发预警
                 })
-            logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
+                # 修复：此日志原先缩进在 for 循环外——配置为空时 loc/ires 未定义抛 NameError
+                # 被 except 吞掉，导致该地震整条记录不落盘；非空时也只打印最后一个策略
+                logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
             log_earthquake_event(list_event, event_results)
             results_all.append(event_results)
         except Exception as e:
@@ -342,9 +398,8 @@ def process_event(event_data, dedup_key=None):
     key = dedup_key or ("eew:" + event_id if event_id else None)
     is_repeat = bool(key) and key in processed_events
     if key:
-        processed_events.add(key)
-        if len(processed_events) > MAX_PROCESSED:
-            processed_events.clear()
+        processed_events[key] = True
+        _evict_oldest(processed_events, MAX_PROCESSED)
     if is_repeat:
         logger.info("EEW 后续报重算: %s (isFinal=%s)", key, is_final)
 
@@ -365,7 +420,7 @@ def process_event(event_data, dedup_key=None):
                 logger.info("震级抖动抑制: %.2f -> %.2f 未采用 (%s)", st["mag"], mag, reason)
                 mag = st["mag"]
         if len(_event_state) > 500:
-            _event_state.clear()
+            _evict_oldest(_event_state, 500)
 
     if is_cancel:
         logger.info("EEW 取消报跳过: %s", eq_loc)
@@ -421,8 +476,11 @@ def process_event(event_data, dedup_key=None):
     return event_results
 
 # ==== 主 wolfx WebSocket 循环 ====
+WOLFX_WATCHDOG_S = 150.0   # 文档保证服务端每分钟发心跳；连续 ~2 个周期无任何消息即视为僵尸连接
+
 def wolfx_loop():
     reconnect_count = 0
+    backoff, max_backoff = 5, 600   # 连续失败时指数退避(5→600s)，此前固定 5s 会对上游故障形成重连风暴
     while True:
         ws = None
         try:
@@ -431,7 +489,11 @@ def wolfx_loop():
             ws = create_connection(WS_URL, timeout=30, header={"User-Agent": "Mozilla/5.0"})
             ws.sock.settimeout(75)
             reconnect_count += 1
+            backoff = 5
+            last_msg_ts = time.time()
             _wolfx_status.update({"ws_connected": True, "ws_error": "", "ws_reconnects": reconnect_count})
+            with _backup_lock:
+                _backup_source["name"] = None   # 主源恢复，接管标记随之失效
             SharedState.update_status({"ws_connected": True, "ws_error": "", "ws_reconnects": reconnect_count, "last_connect": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "backup_active": False, "backup_source": ""})
             log_ws_event("INFO", "连接成功 (第{}次)".format(reconnect_count))
             logger.info("wolfx 连接成功 (第%d次)", reconnect_count)
@@ -440,10 +502,16 @@ def wolfx_loop():
                 try:
                     result = ws.recv()
                 except (socket.timeout, TimeoutError):
+                    # 读超时≠断线；但长时间收不到任何消息（含心跳）说明 TCP 可能已半开僵死，
+                    # 此前只会无限 continue 空转。主动断开触发重连。
+                    if time.time() - last_msg_ts > WOLFX_WATCHDOG_S:
+                        log_ws_event("WARN", "wolfx {}s 内无任何消息(含心跳)，主动重连".format(int(WOLFX_WATCHDOG_S)))
+                        raise Exception("watchdog: no message for %ds" % int(WOLFX_WATCHDOG_S))
                     continue
                 except Exception:
                     raise
                 
+                last_msg_ts = time.time()
                 if not result:
                     logger.warning("收到 WebSocket close 帧")
                     raise Exception("Server closed connection")
@@ -480,8 +548,9 @@ def wolfx_loop():
                 except Exception:
                     pass
         
-        logger.info("等待 5 秒后重连...")
-        time.sleep(5)
+        logger.info("等待 %d 秒后重连...", backoff)
+        time.sleep(backoff)
+        backoff = min(backoff * 2, max_backoff)
 
 # ==== P2P 备用 ====
 def p2p_loop():
@@ -495,19 +564,23 @@ def p2p_loop():
             logger.info("[P2P] 连接成功")
             backoff = 30
             if not _wolfx_status.get("ws_connected"):
-                SharedState.update_status({"backup_active": True, "backup_source": "P2P", "last_check": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+                _claim_backup("P2P")
             
             while True:
-                result = ws.recv()
+                try:
+                    result = ws.recv()
+                except (socket.timeout, TimeoutError):
+                    # P2P 静默期读超时：保持连接继续等，而不是断开重连（此前每 ~5 分钟自断一次）
+                    continue
                 if not result:
                     continue
                 data = json.loads(result)
                 if data.get("code") == 551:
                     eq = data.get("earthquake", {})
-                    h = eq.get("hypocenter", {})
+                    h = eq.get("hypocenter", {}) or {}
                     eq_lat, eq_lng = h.get("latitude", 0), h.get("longitude", 0)
                     mag = h.get("magnitude", 0)
-                    eq_loc = h.get("name", "日本近海")
+                    eq_loc = h.get("name") or "日本近海"
                     eq_depth = h.get("depth", 0)
                     if eq_lat == 0 and eq_lng == 0:
                         continue
@@ -516,9 +589,11 @@ def p2p_loop():
                         continue
                     logger.info("[P2P] 地震: %s M%.1f depth=%skm", eq_loc, mag, eq_depth)
                     event_data = {"type":"eew","api":"p2pquake","Location":eq_loc,"Mag":mag,"Latitude":eq_lat,"Longitude":eq_lng,"Depth":eq_depth, "time": eq.get("time")}
-                    dedup_key = "p2p:{}|{:.2f}|{:.2f}".format(eq.get("time", ""), eq_lat, eq_lng)
+                    # 字段可能为 None：{:.2f} 格式化 None 会抛 ValueError 并拖垮整个 P2P 连接
+                    dedup_key = "p2p:{}|{:.2f}|{:.2f}".format(eq.get("time", ""), float(eq_lat or 0), float(eq_lng or 0))
                     process_event(event_data, dedup_key=dedup_key)
-                    SharedState.update_status({"last_data": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "last_event": "{} M{}".format(eq_loc, mag), "backup_active": True, "backup_source": "P2P"})
+                    SharedState.update_status({"last_data": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "last_event": "{} M{}".format(eq_loc, mag)})
+                    _claim_backup("P2P")
         except Exception as e:
             if "429" in str(e) or "1015" in str(e):
                 logger.warning("[P2P] Cloudflare 限流，延长等待")
@@ -530,6 +605,9 @@ def p2p_loop():
             if ws:
                 try: ws.close()
                 except: pass
+            # 连接断开：释放自己持有的接管标记（防止 backup_active 卡 True 压制健康告警）
+            if not _wolfx_status.get("ws_connected"):
+                _release_backup("P2P")
 
 # ==== USGS 备用 ====
 def usgs_loop():
@@ -540,9 +618,16 @@ def usgs_loop():
             continue
         try:
             resp = requests.get(USGS_API, timeout=10)
-            if resp.status_code != 200:
-                continue
-            SharedState.update_status({"backup_active": True, "backup_source": "USGS", "last_check": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+            ok = (resp.status_code == 200)
+        except Exception as e:
+            logger.error("[USGS] 异常: %s", e)
+            ok = False
+        if not ok:
+            # 拉取失败：若接管方是自己则释放标记，让健康监控如实反映"所有源均无数据"
+            _release_backup("USGS")
+            continue
+        _claim_backup("USGS")
+        try:
             for feature in resp.json().get("features", []):
                 props = feature.get("properties", {})
                 coords = feature.get("geometry", {}).get("coordinates", [0,0,0])
@@ -561,19 +646,25 @@ def usgs_loop():
                 dedup_key = "usgs:{}".format(feature.get("id", ""))
                 process_event(event_data, dedup_key=dedup_key)
         except Exception as e:
-            logger.error("[USGS] 异常: %s", e)
+            logger.error("[USGS] 解析/处理异常: %s", e)
 
 # ==== 启动 ====
 _wolfx_status = {"ws_connected": False, "ws_error": "", "ws_reconnects": 0}  # 供心跳线程读取
 
 def status_heartbeat():
-    """每30秒向monitor同步一次wolfx连接状态，防止monitor重启后状态丢失"""
+    """每30秒向monitor同步一次完整采集状态（含备用源标记），防止monitor重启后状态丢失。
+    此前只同步 _wolfx_status 三个键，backup_active/backup_source 一旦写过便永远留在 monitor 侧。"""
     while True:
         time.sleep(30)
-        SharedState.update_status(dict(_wolfx_status))
+        with _backup_lock:
+            snap = dict(_wolfx_status)
+            snap["backup_active"] = _backup_source["name"] is not None
+            snap["backup_source"] = _backup_source["name"] or ""
+        SharedState.update_status(snap)
 
 if __name__ == "__main__":
     logger.info("=== ws_server 启动 ===")
+    threading.Thread(target=_status_report_worker, daemon=True, name="status-reporter").start()
     threading.Thread(target=p2p_loop, daemon=True, name="p2p-backup").start()
     threading.Thread(target=usgs_loop, daemon=True, name="usgs-backup").start()
     threading.Thread(target=status_heartbeat, daemon=True, name="status-hb").start()

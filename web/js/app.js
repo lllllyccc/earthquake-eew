@@ -80,6 +80,16 @@ function renderMarkdown(el, mdText) {
 }
 
 /* ================= 路由 ================= */
+// Leaflet 实例跟踪：SPA 切路由只替换 innerHTML，地图 DOM 被移除但 Leaflet 实例
+// 及其 window resize 监听不会自动释放，导航多次后累积泄漏。切页前统一销毁。
+const _liveMaps = [];
+function _trackMap(map) { if (map) _liveMaps.push(map); return map; }
+function _destroyMaps() {
+  while (_liveMaps.length) {
+    try { _liveMaps.pop().remove(); } catch (e) { /* 忽略已失效实例 */ }
+  }
+}
+
 function parseHash() {
   const h = (location.hash || '#/').slice(1);
   const q = h.indexOf('?');
@@ -90,6 +100,7 @@ function parseHash() {
 
 async function route() {
   const { path, params } = parseHash();
+  _destroyMaps();
   $$('#nav-links a').forEach(a => a.classList.toggle('active', a.dataset.route === path));
   const view = $('#view');
   try {
@@ -353,7 +364,9 @@ function renderDetail(r) {
       <span class="val">${fmt(v, 3)}</span></div>`;
   }).join('');
   const m = (k, v, cls) => `<div class="metric ${cls || ''}"><div class="k">${k}</div><div class="v${v === undefined || v === null ? ' muted' : ''}">${v === undefined || v === null ? '—' : esc(v)}</div></div>`;
-  const zoneTxt = r.zone ? esc(r.zone) + (r.zone_blend !== undefined && r.zone_blend !== null ? ' <span class="muted">×' + fmt(r.zone_blend, 2) + '</span>' : '') : '—';
+  // 含 HTML 的指标需手工拼（m() 会对值再 esc 一遍，把 <span> 显示成字面文本）
+  const zoneVal = r.zone ? esc(r.zone) + (r.zone_blend !== undefined && r.zone_blend !== null ? ' <span class="muted">×' + fmt(r.zone_blend, 2) + '</span>' : '') : null;
+  const mHtml = (k, vHtml, cls) => `<div class="metric ${cls || ''}"><div class="k">${k}</div><div class="v${vHtml === null || vHtml === undefined ? ' muted' : ''}">${vHtml === null || vHtml === undefined ? '—' : vHtml}</div></div>`;
   const vsSrc = (r.vs30_source || '—').replace(/_/g, ' ');
   return `
     <div class="intensity-hero"><div class="num">${fmt(r.intensity)}</div>
@@ -369,7 +382,7 @@ function renderDetail(r) {
       ${m('I_A', fmt(r.ia))} ${m('I_V', fmt(r.iv))}
       ${m('R_epi', fmt(r.dist_km) + ' km')} ${m('R_hyp', fmt(r.rhyp_km) + ' km')}
       ${m('R_eff', fmt(r.r_used_km) + ' km')}
-      ${m('衰减分区', zoneTxt)}
+      ${mHtml('衰减分区', zoneVal)}
       ${m('震源模型', esc(r.source_model))}
       ${m('线源权重 w', fmt(r.weight_line, 3))}
       ${m('破裂长度 L', fmt(r.rupture_km, 1) + ' km')}
@@ -474,7 +487,7 @@ function renderGridMap(r, dt) {
   const box = $('#grid-map');
   if (!window.L) { box.innerHTML = '<div class="empty">Leaflet 未加载（CDN 不可用）</div>'; return; }
   box.innerHTML = '';
-  const map = L.map('grid-map', { zoomControl: true }).setView([r.epicenter.lat, r.epicenter.lng], 7);
+  const map = _trackMap(L.map('grid-map', { zoomControl: true }).setView([r.epicenter.lat, r.epicenter.lng], 7));
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '&copy; OpenStreetMap', maxZoom: 14
   }).addTo(map);
@@ -665,7 +678,7 @@ async function pageMap(view) {
       </div>
     </div></div>`;
   if (!window.L) { $('#main-map').innerHTML = '<div class="empty">Leaflet 未加载（CDN 不可用）</div>'; return; }
-  const map = L.map('main-map').setView([33, 105], 4);
+  const map = _trackMap(L.map('main-map').setView([33, 105], 4));
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '&copy; OpenStreetMap', maxZoom: 14
   }).addTo(map);

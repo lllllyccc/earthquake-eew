@@ -15,7 +15,7 @@
 import logging
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 import requests
 
@@ -24,13 +24,19 @@ logger = logging.getLogger("usgs_mechanism")
 QUERY_URL = "https://earthquake.usgs.gov/fdsnws/event/1/query"
 DETAIL_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/detail/%s/geojson"
 
+# 机制解产品（moment-tensor）常在震后 10~30 分钟才生成，晚于默认 delay_s=180s。
+# 拉取失败的事件进入重试表而非永久 _seen，RETRY_INTERVAL 内不再请求，到期后自动重试。
+MECH_RETRY_INTERVAL_S = 600.0
+
 
 def _iso(ts):
-    return datetime.utcfromtimestamp(ts).strftime("%Y-%m-%dT%H:%M:%S")
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def event_time_epoch(event_data):
-    """从事件数据中提取发生时间（epoch 秒）；失败返回 None（按当前时间匹配机制解）。"""
+    """从事件数据中提取发生时间（epoch 秒）；失败返回 None（按当前时间匹配机制解）。
+    注意：无时区后缀的 ISO 串按 UTC 解释——上游均为 UTC 时间，若按本地时区解释
+    会偏移数小时并超出机制解匹配容差(10min)。"""
     d = event_data or {}
     raw = d.get("time") or d.get("Time") or d.get("OriginTime") or d.get("originTime")
     if raw is None:
@@ -46,7 +52,8 @@ def event_time_epoch(event_data):
             s = s[:-1]
         for fmt in ("%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
             try:
-                return datetime.strptime(s, fmt).timestamp()
+                dt = datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
+                return dt.timestamp()
             except ValueError:
                 continue
     except Exception:
@@ -109,7 +116,8 @@ class UsgsMechanismPoller:
         self.poll_s = float(poll_s)
         self.lookback_h = float(lookback_h)
         self.on_update = on_update
-        self._seen = set()
+        self._seen = set()          # 已成功注册/已放弃的事件
+        self._failed = {}           # event_id -> 上次拉取失败时间（到期自动重试，机制解产品生成有延迟）
         self._lock = threading.Lock()
         self._thread = None
         self.last_status = {"checked": None, "updated": 0}
@@ -156,10 +164,18 @@ class UsgsMechanismPoller:
             with self._lock:
                 if event_id in self._seen:
                     continue
+                fail_ts = self._failed.get(event_id)
+                if fail_ts is not None and now - fail_ts < MECH_RETRY_INTERVAL_S:
+                    continue
             mech = fetch_moment_tensor(event_id)
             if not mech:
+                # 产品尚未生成：记入失败表稍后重试（此前直接加入 _seen 导致永不重试，
+                # M5-6 事件机制解常在震后 10~30 分钟才可用，晚于 delay_s=180s）
                 with self._lock:
-                    self._seen.add(event_id)
+                    self._failed[event_id] = now
+                    if len(self._failed) > 500:   # 淘汰最旧的重试记录
+                        for k in sorted(self._failed, key=self._failed.get)[:250]:
+                            self._failed.pop(k, None)
                 continue
             coords = (feat.get("geometry") or {}).get("coordinates") or [0, 0, 0]
             mag = props.get("mag", 0)
@@ -175,8 +191,10 @@ class UsgsMechanismPoller:
                 continue
             with self._lock:
                 self._seen.add(event_id)
+                self._failed.pop(event_id, None)
                 if len(self._seen) > 500:
-                    self._seen = set(list(self._seen)[-500:])
+                    # set 无序，无法按"最近"截断；超限时整体重建为空（lookback 窗口仅 3h，代价可忽略）
+                    self._seen.clear()
             updated += 1
             logger.info("USGS 机制解更新: %s M%.1f strike=%.0f dip=%s rake=%s (%s)",
                         props.get("place", ""), mag, mech["strike"],

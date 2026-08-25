@@ -42,13 +42,18 @@ def load_push_urls():
     return urls
 
 def push_alert(title, body, group="EEW_Alert", call="1"):
+    """推送告警；返回是否至少成功推送到一个设备（此前不检查结果，失败也被视为已告警）。"""
+    ok = False
     for url in load_push_urls():
         try:
             full_url = f"{url}/{title}/{body}"
             params = {"group": group, "level": "critical", "sound": "alarm", "call": call}
-            requests.get(full_url, params=params, timeout=10)
+            r = requests.get(full_url, params=params, timeout=10)
+            if r.status_code == 200:
+                ok = True
         except Exception:
             pass
+    return ok
 
 def check_service_status(port=SERVER_PORT):
     try:
@@ -90,12 +95,17 @@ def check_and_alert(last_alerts=None):
     def clear_anomaly(anomaly_type):
         anomaly_start.pop(anomaly_type, None)
 
-    def should_alert(alert_type, cooldown=5400):
-        last = last_alerts.get(alert_type, 0)
-        if now_ts - last > cooldown:
+    ALERT_COOLDOWN_S = 5400   # 同类告警冷却 90 分钟
+
+    def try_alert(alert_type, title, body, call="0"):
+        """超过阈值场景调用：推送成功才写冷却时间戳。
+        此前先写后推——Bark 推送失败时该类告警会被压制整整一个冷却周期(90分钟)。"""
+        if now_ts - last_alerts.get(alert_type, 0) <= ALERT_COOLDOWN_S:
+            return
+        if push_alert(title, body, call=call):
             last_alerts[alert_type] = now_ts
-            return True
-        return False
+        else:
+            logger.error("告警推送失败，不写冷却、下轮重试: %s", title)
 
     service_ok = check_service_status()
     if not service_ok:
@@ -106,8 +116,8 @@ def check_and_alert(last_alerts=None):
         service_ok = check_service_status()
     if not service_ok:
         minutes = track_anomaly("service_down")
-        if minutes >= ANOMALY_THRESHOLD_MINUTES and should_alert("service_down"):
-            push_alert("⚠️ 预警服务持续异常", f"时间: {now_str}\n服务已中断{int(minutes)}分钟！", call="0")
+        if minutes >= ANOMALY_THRESHOLD_MINUTES:
+            try_alert("service_down", "⚠️ 预警服务持续异常", f"时间: {now_str}\n服务已中断{int(minutes)}分钟！")
         logger.warning("服务未运行 (%d分钟)", int(minutes))
         return
     
@@ -119,8 +129,8 @@ def check_and_alert(last_alerts=None):
         ws = check_ws_status()
     if ws is None:
         minutes = track_anomaly("api_fail")
-        if minutes >= ANOMALY_THRESHOLD_MINUTES and should_alert("api_fail"):
-            push_alert("⚠️ 状态API持续异常", f"时间: {now_str}\nAPI已中断{int(minutes)}分钟！", call="0")
+        if minutes >= ANOMALY_THRESHOLD_MINUTES:
+            try_alert("api_fail", "⚠️ 状态API持续异常", f"时间: {now_str}\nAPI已中断{int(minutes)}分钟！")
         logger.warning("状态API无响应 (%d分钟)", int(minutes))
         return
     
@@ -132,8 +142,8 @@ def check_and_alert(last_alerts=None):
             logger.info("主源断开，备用源运行中")
         else:
             minutes = track_anomaly("ws_disconnect")
-            if minutes >= ANOMALY_THRESHOLD_MINUTES and should_alert("ws_disconnect"):
-                push_alert("⚠️ 数据源持续异常", f"时间: {now_str}\n所有数据源已中断{int(minutes)}分钟！", call="0")
+            if minutes >= ANOMALY_THRESHOLD_MINUTES:
+                try_alert("ws_disconnect", "⚠️ 数据源持续异常", f"时间: {now_str}\n所有数据源已中断{int(minutes)}分钟！")
             logger.warning("WebSocket断开，无备用源 (%d分钟)", int(minutes))
         return
     
@@ -146,13 +156,20 @@ def check_and_alert(last_alerts=None):
             if silence_minutes > 10:
                 if not ws.get("backup_active"):
                     minutes = track_anomaly("data_silence")
-                    if minutes >= ANOMALY_THRESHOLD_MINUTES and should_alert("data_silence"):
-                        push_alert("⚠️ 数据持续中断", f"时间: {now_str}\n已{int(minutes)}分钟未收到数据！", call="0")
+                    if minutes >= ANOMALY_THRESHOLD_MINUTES:
+                        try_alert("data_silence", "⚠️ 数据持续中断", f"时间: {now_str}\n已{int(minutes)}分钟未收到数据！")
                 logger.warning("数据中断%d分钟", int(silence_minutes))
                 return
-        except Exception:
-            pass
-    
+        except Exception as e:
+            # 时间解析失败不能静默落入"状态正常"分支，否则静默检测整体失效；
+            # 保留现有 anomaly 计时，下轮重试
+            logger.error("last_data 解析失败: %r (%s)", ws["last_data"], e)
+            return
+
+    else:
+        # 服务在线但从未收到过任何数据：此前每轮都打"状态正常"，属于检测盲区
+        logger.warning("尚未收到任何数据（自启动起无 last_data 记录）")
+
     clear_anomaly("data_silence")
     logger.info("状态正常")
 
