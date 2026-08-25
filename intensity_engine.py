@@ -203,6 +203,12 @@ _ENGINE_CFG = {
 }
 
 
+# 整型参数：配置文件加载时按 int 转换（float 会导致切片/range 运行期 TypeError）
+_INT_CFG_PARAMS = {"FAULT_CANDIDATE_MAX", "FAULT_CANDIDATE_MAX_GRID", "AZIMUTH_SAMPLES"}
+# 开关型参数：接受 0/1/true/false/on/off（与对应环境变量取值口径一致）
+_BOOL_CFG_PARAMS = {"PGV_SITE_AMP", "PGV_CORR", "ACADEMIC_INTENSITY"}
+
+
 def apply_config(cfg=None):
     """从 engine_config.json（或传入 dict）覆盖引擎可调参数；已设置的环境变量优先。"""
     if cfg is None:
@@ -218,14 +224,23 @@ def apply_config(cfg=None):
     for key, (gname, env) in _ENGINE_CFG.items():
         if env in os.environ:
             continue
-        if key in cfg:
+        if key not in cfg:
+            continue
+        val = cfg[key]
+        try:
             if gname in ("PGA_SAT_MODE", "SIGMA_ATT_MODE", "PGV_CORR_MODE"):
-                globals()[gname] = str(cfg[key])
-                continue
-            try:
-                globals()[gname] = float(cfg[key])
-            except (TypeError, ValueError):
-                print("[intensity_engine] 参数 %s 非法: %r" % (key, cfg[key]))
+                globals()[gname] = str(val)
+            elif key in _BOOL_CFG_PARAMS:
+                if isinstance(val, str):
+                    globals()[gname] = val.strip().lower() in ("1", "true", "yes", "on")
+                else:
+                    globals()[gname] = bool(float(val))
+            elif key in _INT_CFG_PARAMS:
+                globals()[gname] = int(round(float(val)))
+            else:
+                globals()[gname] = float(val)
+        except (TypeError, ValueError):
+            print("[intensity_engine] 参数 %s 非法: %r" % (key, val))
 
 
 def engine_params():
@@ -675,7 +690,8 @@ def candidates_for(eq_lat, eq_lng, time_epoch=None, mag=None):
                 "distance_km": d, "prob": 0.0, "is_override": False,
                 "slip_rate": f.get("slip_rate"), "trace": f["trace"],
             })
-    if not cands:
+    # GEM 无候选时不再提前返回：若机制解已匹配，走下方融合分支退化为唯一覆盖
+    if not cands and ov is None:
         return []
     scored = []
     for c in cands:
@@ -1186,20 +1202,25 @@ _ml_session = None
 
 def _ml_residual(mag, rhyp_km, vs30, depth_km):
     """对 lg(PGA) 的残差修正；无模型时返回 0（纯物理预测）。
-    模型约定: onnx 输入 [M, Rhyp, Vs30, Depth]，输出标量残差。"""
+    模型约定: onnx 输入 [M, Rhyp, Vs30, Depth]，输出标量残差。
+    会话创建/推理失败时降级为 0 并缓存失败状态，避免每次请求重复抛异常。"""
     global _ml_session
     if not os.path.exists(ML_MODEL):
+        return 0.0
+    if _ml_session is False:   # 此前已失败过，直接降级
         return 0.0
     try:
         import numpy as np
         import onnxruntime as ort
-    except Exception:
+        if _ml_session is None:
+            _ml_session = ort.InferenceSession(ML_MODEL, providers=["CPUExecutionProvider"])
+        x = np.array([[mag, rhyp_km, vs30 if vs30 else DEFAULT_VS30, depth_km]], dtype=np.float32)
+        out = _ml_session.run(None, {_ml_session.get_inputs()[0].name: x})[0]
+        return float(np.asarray(out).ravel()[0])
+    except Exception as e:
+        print("[intensity_engine] ML 残差模型不可用，已降级为纯物理预测: %s" % e)
+        _ml_session = False
         return 0.0
-    if _ml_session is None:
-        _ml_session = ort.InferenceSession(ML_MODEL, providers=["CPUExecutionProvider"])
-    x = np.array([[mag, rhyp_km, vs30 if vs30 else DEFAULT_VS30, depth_km]], dtype=np.float32)
-    out = _ml_session.run(None, {_ml_session.get_inputs()[0].name: x})[0]
-    return float(np.asarray(out).ravel()[0])
 
 
 # ==================== 分区边界缓冲混合 ====================
@@ -1396,12 +1417,16 @@ def pgv_correction(region, r_eff_km, depth=0.0, vs30=500.0):
     return 0.0
 
 
-def pgv_correction_vec(region, r_eff_arr, vs30s, depth=0.0):
-    """网格向量化 PGV 残差修正（与 pgv_correction 相同口径）。"""
+def pgv_correction_vec(region, r_eff_arr, depth=0.0, vs30s=None):
+    """网格向量化 PGV 残差修正（与 pgv_correction 相同口径、相同参数顺序：
+    (region, R, depth, vs30)。此前参数顺序不一致且表模式分段边界少算一段，
+    导致 r>400km 时与单点版结果不同。"""
     import numpy as np
     out = np.zeros(np.asarray(r_eff_arr).shape, dtype=np.float64)
     if not PGV_CORR or float(depth) >= 60.0:
         return out
+    if vs30s is None:
+        vs30s = 500.0
     mode = PGV_CORR_MODE
     if mode == "model":
         m = _load_pgv_model()
@@ -1423,9 +1448,12 @@ def pgv_correction_vec(region, r_eff_arr, vs30s, depth=0.0):
         return out
     table = PGV_CORR_TABLE.get(region)
     if table:
-        edges = [r_hi for _r_lo, r_hi, _d in table][:-1]
+        # 全部 r_hi 作为分段右边界：searchsorted(side='right') 落在第 i 段 ⇔ r_lo<=r<r_hi，
+        # 与单点版逐段循环口径一致（此前 [:-1] 少了最后一段边界导致远段错位）
+        edges = [r_hi for _r_lo, r_hi, _d in table]
         vals = np.array([d for _r_lo, _r_hi, d in table], dtype=np.float64)
         idx = np.searchsorted(edges, np.asarray(r_eff_arr), side="right")
+        idx = np.minimum(idx, len(vals) - 1)   # 超出最后边界的点归入末段
         out = vals[idx] * PGV_CORR_SCALE
     return out
 
@@ -1899,7 +1927,8 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
     """
     if not _HAS_NUMPY:
         return _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
-                                  res_km, zone, event_time, academic=academic)
+                                  res_km, zone, event_time, event_key=event_key,
+                                  academic=academic)
     academic = ACADEMIC_INTENSITY if academic is None else bool(academic)
 
     lat_step = res_km / 111.0
@@ -1965,35 +1994,42 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
     rmax = _prune_radius(m, eq_lat, eq_lng, float(depth))
     active = r_used <= rmax
 
-    # 分区（向量化射线法，默认中强地震区）
-    zone_idx = np.full(dist.shape, ZONE_MODERATE, dtype="U8")
-    for name, polys in _zone_polys_list():
-        mask = np.zeros(dist.shape, dtype=bool)
-        for poly in polys:
-            mask |= _pip_vectorized(flat_lats, flat_lngs, poly)
-        zone_idx[mask] = name
-
-    # 分区边界缓冲混合权重（0.1° 网格，lazy 构建）
+    # 分区（向量化射线法，默认中强地震区）；显式传入 zone 时全网格采用该分区，
+    # 与单点 estimate_intensity 的 override 语义一致（非法分区名直接报错），且跳过边界混合
     blend_w = np.ones(dist.shape, dtype=np.float32)
     blend_neigh = np.zeros(dist.shape, dtype=np.int8)
-    gb = _build_zone_blend()
-    if gb is not None:
-        bcodes, bdist, bneigh, blats, blngs = gb
-        _dlat = blats[1] - blats[0]
-        brows = np.rint((flat_lats - blats[0]) / _dlat).astype(np.int64)
-        bcols = np.rint((flat_lngs - blngs[0]) / _dlat).astype(np.int64)
-        bok = (brows >= 0) & (brows < bcodes.shape[0]) & (bcols >= 0) & (bcols < bcodes.shape[1])
-        bd = np.full(dist.shape, np.inf, dtype=np.float32)
-        bn = np.zeros(dist.shape, dtype=np.int8)
-        bc = np.full(dist.shape, -1, dtype=np.int8)
-        bd[bok] = bdist[brows[bok], bcols[bok]]
-        bn[bok] = bneigh[brows[bok], bcols[bok]]
-        bc[bok] = bcodes[brows[bok], bcols[bok]]
-        sel = bok & (bd < ZONE_BUFFER_KM) & (bn != bc)
-        if sel.any():
-            t = np.clip(bd[sel] / ZONE_BUFFER_KM, 0.0, 1.0)
-            blend_w[sel] = 0.5 + 0.5 * (3.0 * t * t - 2.0 * t * t * t)
-            blend_neigh[sel] = bn[sel]
+    if zone:
+        if zone not in _COEF:
+            raise ValueError("未知分区: %r（可选: %s）" % (zone, "/".join(_COEF)))
+        zone_idx = np.full(dist.shape, zone, dtype="U16")
+    else:
+        zone_idx = np.full(dist.shape, ZONE_MODERATE, dtype="U8")
+        for name, polys in _zone_polys_list():
+            mask = np.zeros(dist.shape, dtype=bool)
+            for poly in polys:
+                mask |= _pip_vectorized(flat_lats, flat_lngs, poly)
+            zone_idx[mask] = name
+
+    # 分区边界缓冲混合权重（0.1° 网格，lazy 构建；显式指定分区时跳过）
+    if zone is None:
+        gb = _build_zone_blend()
+        if gb is not None:
+            bcodes, bdist, bneigh, blats, blngs = gb
+            _dlat = blats[1] - blats[0]
+            brows = np.rint((flat_lats - blats[0]) / _dlat).astype(np.int64)
+            bcols = np.rint((flat_lngs - blngs[0]) / _dlat).astype(np.int64)
+            bok = (brows >= 0) & (brows < bcodes.shape[0]) & (bcols >= 0) & (bcols < bcodes.shape[1])
+            bd = np.full(dist.shape, np.inf, dtype=np.float32)
+            bn = np.zeros(dist.shape, dtype=np.int8)
+            bc = np.full(dist.shape, -1, dtype=np.int8)
+            bd[bok] = bdist[brows[bok], bcols[bok]]
+            bn[bok] = bneigh[brows[bok], bcols[bok]]
+            bc[bok] = bcodes[brows[bok], bcols[bok]]
+            sel = bok & (bd < ZONE_BUFFER_KM) & (bn != bc)
+            if sel.any():
+                t = np.clip(bd[sel] / ZONE_BUFFER_KM, 0.0, 1.0)
+                blend_w[sel] = 0.5 + 0.5 * (3.0 * t * t - 2.0 * t * t * t)
+                blend_neigh[sel] = bn[sel]
 
     # Vs30（可传自定义网格，否则查全局网格；无 numpy 数据时用默认值）
     if vs30_grid is not None:
@@ -2002,7 +2038,7 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
     else:
         vs = _vs30_batch_vectorized(flat_lats, flat_lngs)
     # PGV 残差修正（table 查表 / model OLS 模型，逐格点向量化）
-    pgv_delta_arr = pgv_correction_vec(region_used, r_used, vs, float(depth))
+    pgv_delta_arr = pgv_correction_vec(region_used, r_used, float(depth), vs30s=vs)
     if event_pgv_bias(event_key):
         pgv_delta_arr = pgv_delta_arr + event_pgv_bias(event_key)
 
@@ -2192,7 +2228,7 @@ def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0,
 
 
 def _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2, res_km, zone,
-                       event_time=None, academic=None):
+                       event_time=None, event_key=None, academic=None):
     """numpy 缺失时的纯 Python 网格回退（功能一致，性能较慢）"""
     academic = ACADEMIC_INTENSITY if academic is None else bool(academic)
     lat_step = res_km / 111.0
@@ -2206,7 +2242,8 @@ def _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2, res_k
         lng = lng1
         while lng <= lng2 + 1e-9:
             r = estimate_intensity(mag, eq_lat, eq_lng, depth, lat, lng, zone=zone,
-                                   event_time=event_time, academic=academic)
+                                   event_time=event_time, event_key=event_key,
+                                   academic=academic)
             row.append(r["intensity"])
             lng += lng_step
         rows.append(row)
