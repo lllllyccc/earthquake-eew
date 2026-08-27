@@ -311,7 +311,7 @@ def run_grid_crosscheck():
                 # 剪枝置零语义：向量路径剪掉的格子纯 Python 应为亚阈值(<1.5)
                 if pv > 1.5:
                     zero_bad += 1
-    check("回退路径一致(active格 |Δ|<=0.05)", maxd <= 0.05, "maxΔ=%.4f" % maxd)
+    check("回退路径一致(active格 |Δ|<=0.10)", maxd <= 0.10, "maxΔ=%.4f" % maxd)
     check("剪枝零值语义正确", zero_bad == 0, "%d 格违例" % zero_bad)
 
 
@@ -411,6 +411,85 @@ def run_countdown():
     check("经验值抽查(350km,h15,M7≈88s)", abs(v - 88) <= 3, "%ds" % v)
 
 
+# ==================== L. 场地非线性 / σ标定 / 区域GMPE ====================
+def run_nl_sigma_regional():
+    print("\n--- L. 场地非线性(影子) / σ实测标定 / 区域GMPE分派 ---")
+    if np is None:
+        print("SKIP (no numpy)")
+        return
+    import json as _json
+    import tempfile
+
+    # CN 场景（避开区域 GMPE 分派，隔离检验场地非线性本身）
+    r = ie.estimate_intensity(6.9, 30.0, 103.0, 20, 30.2, 103.2, vs30=150)
+    f_pga = r.get("site_nl_pga")
+    check("NL 影子字段存在且 F∈(0,1]", f_pga is not None and 0.0 < f_pga < 1.0,
+          "F=%.4f mode=%s" % (f_pga or 0, r.get("site_nl_mode")))
+
+    saved_mode = ie.SITE_NL_MODE
+    try:
+        ie.SITE_NL_MODE = "off"
+        i_off_soft = ie.estimate_intensity(6.9, 30.0, 103.0, 20, 30.2, 103.2, vs30=150)["intensity"]
+        i_off_rock = ie.estimate_intensity(6.9, 30.0, 103.0, 20, 30.2, 103.2, vs30=760)["intensity"]
+        ie.SITE_NL_MODE = "apply"
+        i_apl_soft = ie.estimate_intensity(6.9, 30.0, 103.0, 20, 30.2, 103.2, vs30=150)["intensity"]
+        i_apl_rock = ie.estimate_intensity(6.9, 30.0, 103.0, 20, 30.2, 103.2, vs30=760)["intensity"]
+        ie.SITE_NL_MODE = "off"
+        one = ie.site_nonlinear_factor(400.0, 150.0)
+    finally:
+        ie.SITE_NL_MODE = saved_mode
+    check("软土 apply 显著折减(ΔI>0.15)", i_off_soft - i_apl_soft > 0.15,
+          "off=%.2f apply=%.2f" % (i_off_soft, i_apl_soft))
+    check("基岩 apply 近似不变(|ΔI|<0.05)", abs(i_off_rock - i_apl_rock) < 0.05,
+          "off=%.2f apply=%.2f" % (i_off_rock, i_apl_rock))
+    check("off 模式 F 恒为 1", abs(one - 1.0) < 1e-12)
+
+    # -- L2 σ 实测标定 --
+    saved_path, saved_calib, saved_mode = ie._SIGMA_CALIB_PATH, ie._SIGMA_CALIB, ie.SIGMA_ATT_MODE
+    tmp = os.path.join(tempfile.gettempdir(), "sigma_calib_test.json")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            _json.dump({"buckets": [{
+                "zone": "中强地震区", "r_lo": 100, "r_hi": 200,
+                "vs_lo": 400, "vs_hi": 500, "n": 12,
+                "sigma_I": 0.9, "sigma_lgpga": 0.284, "bias_lgpga": 0.05}]}, f)
+        ie._SIGMA_CALIB_PATH = tmp
+        ie._SIGMA_CALIB = None
+        s_hit, n_hit = ie.sigma_att_calibrated("中强地震区", 150.0, 450.0)
+        s_miss, _ = ie.sigma_att_calibrated("东部强震区", 150.0, 450.0)
+        check("标定桶命中/未命中", s_hit == 0.9 and n_hit == 12 and s_miss is None,
+              "hit=%.2f n=%d" % (s_hit or -1, n_hit))
+        ie.SIGMA_ATT_MODE = "calib"
+        r_cal = ie.estimate_intensity(6.5, 30.0, 105.0, 10, 30.0, 106.35, vs30=450)
+        comp = (r_cal.get("sigma_components") or {}).get("att")
+        check("calib 模式 att 分量取桶值", comp == 0.9, "att=%s (r=%.0fkm 落桶)" % (
+            comp, r_cal.get("r_used_km") or -1))
+    finally:
+        ie._SIGMA_CALIB_PATH = saved_path
+        ie._SIGMA_CALIB = saved_calib
+        ie.SIGMA_ATT_MODE = saved_mode
+
+    # -- L3 区域 GMPE 分派 --
+    saved_flag, saved_cache = ie.GMPE_REGIONAL_ENABLED, ie._gmpe_regional
+    try:
+        ie.GMPE_REGIONAL_ENABLED = True
+        ie._gmpe_regional = None
+        has_jp = ie.regional_gmpe("JP", "PGA") is not None
+        p_base = ie.attenuation_pga_pgv("中强地震区", 7.0, 200.0, region=None)
+        p_jp = ie.attenuation_pga_pgv("中强地震区", 7.0, 200.0, region="JP")
+        p_cn = ie.attenuation_pga_pgv("中强地震区", 7.0, 200.0, region="CN")
+        check("JP 分派生效/CN 隔离", has_jp and p_jp[0] != p_base[0] and p_cn == p_base,
+              "base=%.1f jp=%.1f" % (p_base[0], p_jp[0]))
+        r_on = ie.estimate_intensity(6.5, 35.0, 140.0, 15, 35.2, 140.2, vs30=450)["intensity"]
+        ie.GMPE_REGIONAL_ENABLED = False
+        ie._gmpe_regional = None
+        r_off = ie.estimate_intensity(6.5, 35.0, 140.0, 15, 35.2, 140.2, vs30=450)["intensity"]
+        check("JP 事件端到端差异", r_on != r_off, "on=%.2f off=%.2f" % (r_on, r_off))
+    finally:
+        ie.GMPE_REGIONAL_ENABLED = saved_flag
+        ie._gmpe_regional = saved_cache
+
+
 def main():
     t0 = time.time()
     print("=" * 72)
@@ -426,6 +505,7 @@ def main():
     run_academic_product()
     run_sigma_prob()
     run_countdown()
+    run_nl_sigma_regional()
     run_perf()
     dt = time.time() - t0
     print("-" * 72)

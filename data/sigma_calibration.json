@@ -1,0 +1,139 @@
+{
+  "generated": "2026-08-27 22:13:58",
+  "min_n": 8,
+  "samples_total": 1545,
+  "buckets": [
+    {
+      "zone": "中强地震区",
+      "r_lo": 0,
+      "r_hi": 60,
+      "vs_lo": 200,
+      "vs_hi": 360,
+      "n": 16,
+      "bias_lgpga": -0.4524,
+      "sigma_lgpga": 0.76,
+      "sigma_I": 1.5
+    },
+    {
+      "zone": "中强地震区",
+      "r_lo": 0,
+      "r_hi": 60,
+      "vs_lo": 360,
+      "vs_hi": 760,
+      "n": 85,
+      "bias_lgpga": -1.2758,
+      "sigma_lgpga": 0.7069,
+      "sigma_I": 1.5
+    },
+    {
+      "zone": "中强地震区",
+      "r_lo": 60,
+      "r_hi": 120,
+      "vs_lo": 200,
+      "vs_hi": 360,
+      "n": 8,
+      "bias_lgpga": 0.0119,
+      "sigma_lgpga": 0.3784,
+      "sigma_I": 1.1996
+    },
+    {
+      "zone": "中强地震区",
+      "r_lo": 60,
+      "r_hi": 120,
+      "vs_lo": 360,
+      "vs_hi": 760,
+      "n": 174,
+      "bias_lgpga": -0.3519,
+      "sigma_lgpga": 0.9702,
+      "sigma_I": 1.5
+    },
+    {
+      "zone": "中强地震区",
+      "r_lo": 60,
+      "r_hi": 120,
+      "vs_lo": 760,
+      "vs_hi": 100000,
+      "n": 11,
+      "bias_lgpga": -0.2913,
+      "sigma_lgpga": 0.6128,
+      "sigma_I": 1.5
+    },
+    {
+      "zone": "中强地震区",
+      "r_lo": 120,
+      "r_hi": 200,
+      "vs_lo": 200,
+      "vs_hi": 360,
+      "n": 16,
+      "bias_lgpga": 0.2032,
+      "sigma_lgpga": 0.6661,
+      "sigma_I": 1.5
+    },
+    {
+      "zone": "中强地震区",
+      "r_lo": 120,
+      "r_hi": 200,
+      "vs_lo": 360,
+      "vs_hi": 760,
+      "n": 382,
+      "bias_lgpga": 0.1471,
+      "sigma_lgpga": 0.7177,
+      "sigma_I": 1.5
+    },
+    {
+      "zone": "中强地震区",
+      "r_lo": 120,
+      "r_hi": 200,
+      "vs_lo": 760,
+      "vs_hi": 100000,
+      "n": 18,
+      "bias_lgpga": 0.0309,
+      "sigma_lgpga": 0.7287,
+      "sigma_I": 1.5
+    },
+    {
+      "zone": "中强地震区",
+      "r_lo": 200,
+      "r_hi": 400,
+      "vs_lo": 360,
+      "vs_hi": 760,
+      "n": 401,
+      "bias_lgpga": 0.0301,
+      "sigma_lgpga": 0.4174,
+      "sigma_I": 1.3231
+    },
+    {
+      "zone": "中强地震区",
+      "r_lo": 200,
+      "r_hi": 400,
+      "vs_lo": 760,
+      "vs_hi": 100000,
+      "n": 147,
+      "bias_lgpga": 0.0138,
+      "sigma_lgpga": 0.3601,
+      "sigma_I": 1.1414
+    },
+    {
+      "zone": "中强地震区",
+      "r_lo": 400,
+      "r_hi": 10000,
+      "vs_lo": 360,
+      "vs_hi": 760,
+      "n": 269,
+      "bias_lgpga": -0.3961,
+      "sigma_lgpga": 0.3087,
+      "sigma_I": 0.9784
+    },
+    {
+      "zone": "中强地震区",
+      "r_lo": 400,
+      "r_hi": 10000,
+      "vs_lo": 760,
+      "vs_hi": 100000,
+      "n": 12,
+      "bias_lgpga": 0.0523,
+      "sigma_lgpga": 0.2825,
+      "sigma_I": 0.8956
+    }
+  ]
+}

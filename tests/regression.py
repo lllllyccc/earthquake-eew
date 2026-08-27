@@ -232,14 +232,25 @@ def main():
     r_jp = ie.estimate_intensity(9.0, 38.297, 142.373, 24, 35.676, 139.650, vs30=300)
     r_cn = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 26.57, 101.71, vs30=445,
                                  event_time=1210576081)
+    # 区域 GMPE 开启时：JP 的 PGV 分段修正由区域拟合吸收（互斥=0）；
+    # 关闭区域拟合后分段修正恢复 >0（契约双向验证，防双重补偿回归）
     r_dp = ie.estimate_intensity(7.3, 32.0, 140.0, 300, 34.0, 141.0, vs30=500)
-    ok_pgvcorr = r_jp["region"] == "JP" and r_jp["pgv_correction"] > 0.0 and \
+    ok_pgvcorr = r_jp["region"] == "JP" and r_jp["pgv_correction"] == 0.0 and \
                  r_cn["region"] == "CN" and r_cn["pgv_correction"] == 0.0 and \
                  r_dp["pgv_correction"] == 0.0
+    saved_flag = ie.GMPE_REGIONAL_ENABLED
+    try:
+        ie.GMPE_REGIONAL_ENABLED = False
+        ie._gmpe_regional = None
+        r_jp_off = ie.estimate_intensity(6.5, 35.68, 142.75, 24, 35.676, 139.650, vs30=300)
+    finally:
+        ie.GMPE_REGIONAL_ENABLED = saved_flag
+        ie._gmpe_regional = None
+    ok_pgvcorr = ok_pgvcorr and r_jp_off["pgv_correction"] > 0.0
     failed += 0 if ok_pgvcorr else 1
-    print("PGV区域修正: JP(东京)δ=%.2f CN(汶川远场)δ=%.2f 深源δ=%.2f -> %s" % (
-        r_jp["pgv_correction"], r_cn["pgv_correction"], r_dp["pgv_correction"],
-        "PASS" if ok_pgvcorr else "FAIL"))
+    print("PGV区域修正(含区域互斥): JPδ=%.2f(区域拟合开启时归零,关闭=%.2f) CNδ=%.2f 深源δ=%.2f -> %s" % (
+        r_jp["pgv_correction"], r_jp_off["pgv_correction"], r_cn["pgv_correction"],
+        r_dp["pgv_correction"], "PASS" if ok_pgvcorr else "FAIL"))
 
     # 8h) 事件级 PGV 修正（影子模式：早期台站标定 → 同事件后续点生效）
     ie.clear_event_pgv_bias()

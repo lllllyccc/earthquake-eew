@@ -154,6 +154,8 @@ def compare_event(event_id, engine=None, db_path=DB_PATH):
                 "intensity": res["intensity"], "r_used_km": res["r_used_km"],
                 "source_model": res["source_model"], "fault_name": res.get("fault_name"),
                 "sigma": res["sigma"], "chain": res.get("chain", ""),
+                # 分桶标定（σ/区域 GMPE）所需维度
+                "zone": res["zone"], "vs30": res["vs30"], "vs30_source": res["vs30_source"],
             },
             "residuals": {"lg_pga": lg_pga, "lg_pgv": lg_pgv, "intensity": i_res},
         })
