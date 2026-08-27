@@ -17,6 +17,12 @@ from intensity_engine import normalize_magnitude as engine_normalize_magnitude
 from usgs_mechanism import start_poller as start_usgs_mech_poller
 from usgs_mechanism import event_time_epoch
 
+# ==== 跨源聚类与震级融合（EEW_MAG_FUSION 关闭时回退旧行为） ====
+MAG_FUSION_ENABLED = os.environ.get("EEW_MAG_FUSION", "1").strip().lower() in ("1", "true", "yes", "on")
+if MAG_FUSION_ENABLED:
+    from source_fusion import make_manager_from_env
+    _fusion_mgr = make_manager_from_env()
+
 try:
     from station_obs import append_prediction_snapshot as _append_prediction_snapshot
 except Exception:
@@ -42,7 +48,18 @@ logging.basicConfig(
 logger = logging.getLogger("ws_server")
 
 P_WAVE_SPEED = 6.0
-S_WAVE_SPEED = 3.5
+# 地壳 S 波平均走速（km/s）。此前硬编码 3.5 且倒计时用"衰减等效距离"而非波传播路程，
+# 深源事件被深源修正拉大的 r_used 会显著高估可用时间
+S_WAVE_SPEED = float(os.environ.get("EEW_S_WAVE_SPEED", "3.8"))
+
+def calc_countdown(dist_km, depth, mag):
+    """物理口径的预警倒计时：震源距 S 波直达走时 − 处理延迟。
+    - 走时用震源距 sqrt(R_epi²+h²)（而非衰减等效距离 r_used）；
+    - 处理延迟含速报耗时与引擎计算，大震破裂持续时间更长故随震级略增；
+    - 返回不小于 0 的整数秒，作为"从现在起还有多少秒到达"。"""
+    t_travel = math.sqrt(max(0.0, float(dist_km)) ** 2 + max(0.0, float(depth)) ** 2) / S_WAVE_SPEED
+    t_proc = min(8.0, 3.0 + 0.5 * max(0.0, float(mag) - 5.0))
+    return max(0, int(t_travel - t_proc))
 MAX_DISTANCE_KM = 1000.0  # 距离上限：超过该距离的地震不再触发预警，避免远端小震误报
 
 # ==== 字段解析辅助 ====
@@ -160,8 +177,8 @@ def calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth, event_time=None,
 
 
 def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0,
-                       is_test=False, distance_km=0, engine_detail=None):
-    title = f"🚨地震预警({'测试' if is_test else loc_cfg['name']})"
+                       is_test=False, distance_km=0, engine_detail=None, revised=False):
+    title = f"{'🔄【震级修订】' if revised else ''}🚨地震预警({'测试' if is_test else loc_cfg['name']})"
     body = (f"【避险通知】{location}发生{mag}级地震！\n"
             f"预计{countdown}秒后影响 {loc_cfg['name'].split('(')[0]}\n"
             f"预估烈度: {intensity:.1f}级\n"
@@ -183,7 +200,6 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         level, sound, call = "active", sound_type, "0"
     if is_test:
         level, sound, call = "active", (sound_type if sound_type != "normal" else "electronic"), "0"
-    url = f"{base_push_url}/{title}/{body}"
     panel_base = (loc_cfg.get("PANEL_URL") or "https://eew.example.com").rstrip("/")
     kappa = 0.0
     mech = 0
@@ -217,6 +233,11 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         'p4': p4, 'p5': p5, 'p6': p6, 'ictrl': ictrl,
     })
     detail_url = f"{panel_base}/event?{detail_qs}"
+    url = f"{base_push_url}/{title}/{body}"
+    # 防护：GET 拼接 URL 过长可能被推送网关拒收，超限时逐步截断正文
+    while len(url) > 3000 and len(body) > 32:
+        body = body[:-64].rstrip() + "…"
+        url = f"{base_push_url}/{title}/{body}"
     params = {"level": level, "volume": "5", "group": "Earthquake", "sound": sound, "call": call, "url": detail_url}
     try:
         res = requests.get(url, params=params, timeout=10)
@@ -224,6 +245,33 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
     except Exception as e:
         logger.error("推送异常: %s", e)
         return False
+
+
+# ==== 推送送达保障 ====
+_push_retry_inflight = set()
+
+def _schedule_push_retry(sig_key, loc_cfg, location, mag, intensity, countdown,
+                         eq_lat, eq_lng, depth, distance_km, engine_detail, revised):
+    """Bark 推送失败后的单次延迟重试（30s）。in-flight 集合防止重复排程。"""
+    def _retry():
+        try:
+            ok = trigger_bark_alert(location, mag, intensity, countdown, loc_cfg,
+                                    lat=eq_lat, lng=eq_lng, depth=depth,
+                                    distance_km=distance_km, engine_detail=engine_detail,
+                                    revised=revised)
+            logger.info("推送重试[%s]: %s", sig_key[1], "成功" if ok else "再次失败")
+        except Exception as e:
+            logger.error("推送重试异常[%s]: %s", sig_key[1], e)
+        finally:
+            _push_retry_inflight.discard(sig_key)
+
+    if sig_key in _push_retry_inflight:
+        return
+    _push_retry_inflight.add(sig_key)
+    t = threading.Timer(30.0, _retry)
+    t.daemon = True
+    t.start()
+    logger.warning("推送失败，已安排30s后重试: [%s] %s M%.1f", sig_key[1], location, mag)
 
 # ==== 日志写入 ====
 EVENT_LOG_PATH = os.path.expanduser("~/earthquake-eew/earthquake_events.json")
@@ -272,8 +320,13 @@ def log_earthquake_event(event_data, results, is_final=False):
 # ==== 地震事件处理 ====
 processed_events = {}   # 去重表（dict 保持插入序，便于淘汰最旧条目）
 MAX_PROCESSED = 1000
-_trigger_log = {}   # event_key -> set(已推送策略名)，用于“后续报重算但不重复推送”
-_event_state = {}   # event_key -> {"mag": 当前采用震级, "reports": 报次}
+_pushed_sig = {}        # (event_key, strategy) -> {"mag","intensity","ts"} 已推送签名，支持升级补推
+_event_state = {}       # event_key -> {"mag": 当前采用震级, "reports": 报次}（融合关闭时使用）
+
+# 补推阈值（激进档：震级上修>=0.4 或 烈度上修>=0.8 即补推一次）
+PUSH_REGRADE_MAG_DELTA = float(os.environ.get("EEW_PUSH_REPUSH_MAG", "0.4"))
+PUSH_REGRADE_INT_DELTA = float(os.environ.get("EEW_PUSH_REPUSH_INT", "0.8"))
+PUSH_REGRADE_MIN_GAP_S = float(os.environ.get("EEW_PUSH_REPUSH_GAP_S", "30"))
 
 
 def _evict_oldest(d, cap):
@@ -286,16 +339,32 @@ def _evict_oldest(d, cap):
         d.pop(k, None)
 
 
-def _should_push(key, strategy_name):
-    """首次触发推送；同一事件的后续报只对“新达到阈值”的策略补推，避免重复打扰。"""
+def _should_push(key, strategy_name, mag=None, intensity=None):
+    """触发推送判定，返回 (allow, revised)。
+
+    首次触发必推；同事件同策略已推过时仅当“重大升级”允许补推：
+      - 融合/采用震级上修 >= PUSH_REGRADE_MAG_DELTA(默认0.4级)，或
+      - 该策略预估烈度上修 >= PUSH_REGRADE_INT_DELTA(默认0.8度)，
+      且距上次推送 >= PUSH_REGRADE_MIN_GAP_S(默认30s)。
+    revised=True 表示本次为升级补推（标题加【震级修订】）。
+    key 为空时维持旧行为：每次都放行、不算修订。"""
+    now = time.monotonic()
     if not key:
-        return True
-    pushed = _trigger_log.setdefault(key, set())
-    if strategy_name in pushed:
-        return False
-    pushed.add(strategy_name)
-    _evict_oldest(_trigger_log, 500)
-    return True
+        return True, False
+    sig = (key, strategy_name)
+    rec = _pushed_sig.get(sig)
+    if rec is None:
+        _pushed_sig[sig] = {"mag": mag, "intensity": intensity, "ts": now}
+        _evict_oldest(_pushed_sig, 500)
+        return True, False
+    up_mag = (rec["mag"] is not None and mag is not None
+              and mag - rec["mag"] >= PUSH_REGRADE_MAG_DELTA)
+    up_int = (rec["intensity"] is not None and intensity is not None
+              and intensity - rec["intensity"] >= PUSH_REGRADE_INT_DELTA)
+    if (up_mag or up_int) and (now - rec["ts"]) >= PUSH_REGRADE_MIN_GAP_S:
+        rec.update({"mag": mag, "intensity": intensity, "ts": now})
+        return True, True
+    return False, False
 
 def process_eqlist(event_data):
     """处理 wolfx 地震列表（cenc_eqlist/jma_eqlist）：仅记录日志，不触发预警推送"""
@@ -323,11 +392,24 @@ def process_eqlist(event_data):
             if mag <= 0 or eq_lat < -90 or eq_lat > 90 or eq_lng < -180 or eq_lng > 180:
                 continue
 
+            # 目录源经融合管理器归并：与已有 EEW 簇合流（目录加入窗口更长），
+            # 权威修订可放行下调（长宁式迟到大修正在此生效）
+            mag_raw = mag
+            if MAG_FUSION_ENABLED and _fusion_mgr is not None:
+                fres = _fusion_mgr.ingest(
+                    source=msg_type, event_id=event_id,
+                    lat=eq_lat, lng=eq_lng, mag=mag, depth=depth,
+                    ts=None, is_catalog=True)
+                if abs(fres["mag"] - mag) > 1e-9:
+                    logger.info("震级融合[目录]: %s 报M%.1f -> 簇采用M%.2f (%s)",
+                                msg_type, mag, fres["mag"], fres["action"])
+                mag = fres["mag"]
+
             list_event = {
                 "type": "eew",
                 "api": msg_type,
                 "HypoCenter": eq_loc,
-                "Magnitude": mag,
+                "Magnitude": mag_raw,
                 "Latitude": eq_lat,
                 "Longitude": eq_lng,
                 "Depth": depth,
@@ -337,7 +419,7 @@ def process_eqlist(event_data):
             for loc in SharedState.get_config():
                 local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth, event_time)
                 distance = ires["dist_km"]
-                countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
+                countdown = calc_countdown(distance, depth, mag)
                 event_results.append({
                     "strategy": loc["name"],
                     "distance_km": round(distance, 1),
@@ -393,9 +475,31 @@ def process_event(event_data, dedup_key=None):
         logger.warning("跳过无效地震数据: %s M%.1f (%.2f, %.2f)", eq_loc, mag, eq_lat, eq_lng)
         return event_results
 
-    # 同一事件按 EventID 去重（P2P/USGS 通过 dedup_key 传入）：
-    # 后续报“重算并记录”，不重复推送（_should_push 控制）
-    key = dedup_key or ("eew:" + event_id if event_id else None)
+    # 取消报最先处理：不进去重表、不污染融合簇（取消报数值不可信）
+    if is_cancel:
+        logger.info("EEW 取消报跳过: %s", eq_loc)
+        return event_results
+
+    # ---- 跨源聚类与震级融合 ----
+    # 融合开启：以时空归并后的簇键作为统一身份，计算/推送/快照全部使用簇采用震级；
+    # 各源 EventID 互不相通的问题由此消除。融合关闭时走原 dedup+jitter 逻辑。
+    st = None
+    fusion_on = MAG_FUSION_ENABLED and _fusion_mgr is not None
+    if fusion_on:
+        fres = _fusion_mgr.ingest(
+            source=str(api_source or msg_type), event_id=(dedup_key or event_id or ""),
+            lat=eq_lat, lng=eq_lng, mag=mag, depth=depth)
+        key = "fuse:" + fres["key"]
+        report_no_val = fres["reports"]
+        if abs(fres["mag"] - mag) > 1e-9:
+            logger.info("震级融合: [%s] 报M%.2f -> 簇采用M%.2f (%s)",
+                        api_source, mag, fres["mag"], fres["action"])
+        mag_used = fres["mag"]
+    else:
+        key = dedup_key or ("eew:" + event_id if event_id else None)
+        mag_used = mag
+        report_no_val = None
+
     is_repeat = bool(key) and key in processed_events
     if key:
         processed_events[key] = True
@@ -403,44 +507,48 @@ def process_event(event_data, dedup_key=None):
     if is_repeat:
         logger.info("EEW 后续报重算: %s (isFinal=%s)", key, is_final)
 
-    # 震级抖动控制：早期报/最终报/大跳变采用，小抖动抑制
-    if key:
+    # 震级抖动控制（仅融合关闭时启用）：早期报/最终报/大跳变采用，小抖动抑制。
+    # 融合开启时不适用——中位数 + 不对称下调规则已覆盖该语义。
+    if not fusion_on and key:
         st = _event_state.get(key)
         if st is None:
             st = {"mag": mag, "reports": 1}
             _event_state[key] = st
         else:
             st["reports"] += 1
-            ok, reason = engine_jitter_accept(st["mag"], mag, st["reports"], is_final)
-            if ok:
+            ok_jit, reason = engine_jitter_accept(st["mag"], mag, st["reports"], is_final)
+            if ok_jit:
                 if abs(mag - st["mag"]) >= 0.001:
                     logger.info("震级更新采用: %.2f -> %.2f (%s)", st["mag"], mag, reason)
                 st["mag"] = mag
             else:
                 logger.info("震级抖动抑制: %.2f -> %.2f 未采用 (%s)", st["mag"], mag, reason)
                 mag = st["mag"]
+        report_no_val = st["reports"]
         if len(_event_state) > 500:
             _evict_oldest(_event_state, 500)
 
-    if is_cancel:
-        logger.info("EEW 取消报跳过: %s", eq_loc)
-        return event_results
-
-    logger.info("EEW [%s]: %s M%.1f(%s) depth=%skm%s", api_source, eq_loc, mag, _mag_type, depth, " (最终报)" if is_final else "")
-    log_ws_event("INFO", "EEW [{}]: {} M{}({}) depth={}km{}".format(api_source, eq_loc, mag, _mag_type, depth, " (最终报)" if is_final else ""))
+    disp_mag = ("M%.2f(源报M%.1f)" % (mag_used, mag)) if abs(mag_used - mag) > 1e-9 else ("M%.1f" % mag_used)
+    logger.info("EEW [%s]: %s %s(%s) depth=%skm%s",
+                api_source, eq_loc, disp_mag, _mag_type, depth, " (最终报)" if is_final else "")
+    log_ws_event("INFO", "EEW [{}]: {} {}({}) depth={}km{}".format(
+        api_source, eq_loc, disp_mag, _mag_type, depth, " (最终报)" if is_final else ""))
 
     for loc in SharedState.get_config():
         local_intensity, ires = calc_intensity_detail(
-            loc, eq_lat, eq_lng, mag, depth, event_time,
-            report_no=(st["reports"] if key and st else None), is_final=is_final,
+            loc, eq_lat, eq_lng, mag_used, depth, event_time,
+            report_no=report_no_val, is_final=is_final,
             event_key=(key or event_id or None))
         distance = ires["dist_km"]
-        countdown = int(ires["r_used_km"] / S_WAVE_SPEED)
+        countdown = calc_countdown(distance, depth, mag_used)
         min_i = float(loc["MIN_INTENSITY"])
         max_i = float(loc["MAX_INTENSITY"])
         max_distance = float(loc.get("MAX_DISTANCE_KM", MAX_DISTANCE_KM))
-        triggered = (min_i <= local_intensity <= max_i or (ires["r_used_km"] < 50 and min_i <= local_intensity)) and countdown > 0 and distance <= max_distance
-        event_results.append({
+        # 极近场豁免：扣减处理延迟后震中 ~15km 内倒计时会被压成 0，
+        # 但这些站点恰恰最需要即时警报——距离 <30km 时无视倒计时门槛（宁过勿漏）
+        triggered = (min_i <= local_intensity <= max_i or (ires["r_used_km"] < 50 and min_i <= local_intensity)) \
+            and (countdown > 0 or distance <= 30) and distance <= max_distance
+        row = {
             "strategy": loc["name"],
             "distance_km": round(distance, 1),
             "local_intensity": round(local_intensity, 1),
@@ -454,22 +562,32 @@ def process_event(event_data, dedup_key=None):
             "source_model": ires["source_model"],
             "rupture_km": ires["rupture_km"],
             "triggered": triggered,
-        })
-        if triggered and _should_push(key, loc["name"]):
-            logger.info("触发预警: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s²), 倒计时%ds",
-                        loc["name"], distance, local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"], countdown)
-            trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc, eq_lat, eq_lng, depth,
-                               distance_km=distance, engine_detail=ires)
+        }
+        event_results.append(row)
+        if triggered:
+            allow_push, revised_flag = _should_push(key, loc["name"], mag_used, local_intensity)
+            if allow_push:
+                logger.info("触发预警%s: %s, 距离%.0fkm, 预估烈度%.1f(分区%s Vs30%.0f PGA%.3fcm/s^2), 倒计时%ds",
+                            "【修订】" if revised_flag else "", loc["name"], distance,
+                            local_intensity, ires["zone"], ires["vs30"], ires["pga_cm_s2"], countdown)
+                ok_push = trigger_bark_alert(eq_loc, mag_used, local_intensity, countdown, loc,
+                                             eq_lat, eq_lng, depth, distance_km=distance,
+                                             engine_detail=ires, revised=revised_flag)
+                row["delivered"] = bool(ok_push)
+                if not ok_push:
+                    _schedule_push_retry((key or "nokey", loc["name"]), loc, eq_loc, mag_used,
+                                         local_intensity, countdown, eq_lat, eq_lng, depth,
+                                         distance, ires, revised_flag)
         logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
 
-    SharedState.update_status({"last_event": "{} M{}".format(eq_loc, mag)})
+    SharedState.update_status({"last_event": "{} {}".format(eq_loc, disp_mag)})
     log_earthquake_event(event_data, event_results, is_final=is_final)
     # 实测台站对照库：记录本次事件预测快照（供后续与台站实测做延迟对比）
     if _append_prediction_snapshot is not None:
         try:
             _append_prediction_snapshot(
                 key or event_id or ("eew:%.2f,%.2f" % (eq_lat, eq_lng)),
-                eq_lat, eq_lng, mag, depth, event_results, time_epoch=event_time)
+                eq_lat, eq_lng, mag_used, depth, event_results, time_epoch=event_time)
         except Exception as e:
             logger.warning("预测快照记录失败: %s", e)
 

@@ -5,7 +5,23 @@ on:
     branches: [main]
 
 jobs:
+  test:
+    name: Regression gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt -q
+      - name: Historical-event regression
+        run: python tests/regression.py
+      - name: Wide-range regression
+        run: python tests/regression_wide.py
+
   deploy:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - name: Deploy via SSH
@@ -29,6 +45,8 @@ jobs:
             sudo cp deploy/earthquake-eew.service /etc/systemd/system/
             sudo cp deploy/ws-server.service /etc/systemd/system/
             sudo cp deploy/status-reporter.service /etc/systemd/system/
+            sudo cp deploy/logrotate-earthquake-eew /etc/logrotate.d/earthquake-eew
+            sudo chmod 644 /etc/logrotate.d/earthquake-eew
             sudo systemctl daemon-reload
 
             echo ">>> 重启服务..."

@@ -14,6 +14,7 @@
   H. 学术/产品模式关系（远场截断语义、近场最坏候选保守性、国标下限）
   I. σ 合成与超越概率性质
   J. 性能冒烟
+  K. 倒计时物理口径不变量（距离/深度/震级单调性 + 经验值抽查）
 
 与 tests/regression.py 互补：那边是"金标准区间"，这边是"物理与工程不变量"。
 运行:  python tests/regression_wide.py
@@ -382,6 +383,34 @@ def run_perf():
               grid_ms < 500, "%.0f ms" % grid_ms)
 
 
+# ==================== K. 倒计时物理口径不变量 ====================
+def run_countdown():
+    print("\n--- K. 倒计时物理口径不变量 ---")
+    try:
+        import ws_server as wss
+    except Exception as e:
+        check("导入 ws_server", False, str(e))
+        return
+    cd = wss.calc_countdown
+
+    vals = [cd(d, 15, 6.5) for d in range(50, 2001, 25)]
+    mono = all(vals[i] >= vals[i - 1] for i in range(1, len(vals)))
+    check("距离越远预警时间越多(单调不减)", mono)
+
+    bad = [v for v in vals if not isinstance(v, int) or v < 0]
+    check("输出为非负整数", not bad, "违例=%s" % bad[:3])
+
+    ok_d = all(cd(300, h2, 6.0) >= cd(300, h1, 6.0) for h1, h2 in ((10, 30), (30, 70), (0, 120)))
+    check("深度加深走时更长->倒计时增大", ok_d)
+
+    mags_ok = all(cd(600, 20, m2) <= cd(600, 20, m1)
+                  for m1, m2 in ((5.0, 5.8), (5.8, 7.0), (7.0, 9.0)))
+    check("震级增大处理延迟->倒计时不增", mags_ok)
+
+    v = cd(350, 15, 7.0)   # sqrt(350^2+15^2)/3.8 - min(8, 3+1) ≈ 88s
+    check("经验值抽查(350km,h15,M7≈88s)", abs(v - 88) <= 3, "%ds" % v)
+
+
 def main():
     t0 = time.time()
     print("=" * 72)
@@ -396,6 +425,7 @@ def main():
     run_grid_crosscheck()
     run_academic_product()
     run_sigma_prob()
+    run_countdown()
     run_perf()
     dt = time.time() - t0
     print("-" * 72)

@@ -1,0 +1,8 @@
+/home/ubuntu/earthquake-eew/*.log {
+    weekly
+    rotate 8
+    compress
+    missingok
+    notifempty
+    copytruncate
+}

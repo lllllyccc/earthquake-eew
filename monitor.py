@@ -103,8 +103,11 @@ def load_config():
 def save_config(config_data):
     with _config_lock:
         try:
-            with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
+            # 原子写：先落临时文件再替换，避免进程中断留下半截 config
+            tmp_path = CONFIG_PATH + ".tmp"
+            with open(tmp_path, 'w', encoding='utf-8') as f:
                 json.dump(config_data, f, indent=4, ensure_ascii=False)
+            os.replace(tmp_path, CONFIG_PATH)
         except Exception as e:
             logger.error("保存配置文件失败: %s", e)
 
