@@ -159,6 +159,7 @@ AZIMUTH_SAMPLES = int(os.environ.get("EEW_AZIMUTH_SAMPLES", "7"))               
 MECH_MATCH_DIST_KM = float(os.environ.get("EEW_MECH_MATCH_DIST_KM", "50"))       # 机制解更新匹配容差（km）
 MECH_MATCH_TIME_S = float(os.environ.get("EEW_MECH_MATCH_TIME_S", "600"))      # 机制解更新匹配容差（秒，10min）
 MECH_MATCH_MAG = float(os.environ.get("EEW_MECH_MATCH_MAG", "0.5"))          # 机制解更新匹配容差（0.5 级）
+DIRECTIONALITY_ENABLED = os.environ.get("EEW_DIRECTIONALITY_ENABLED", "1") != "0"
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 VS30_BIN = os.environ.get("EEW_VS30_FILE", os.path.join(_BASE_DIR, "data", "vs30_china.bin"))
@@ -812,6 +813,39 @@ def _seg_endpoints(eq_lat, eq_lng, half_len_km, strike):
     dlat = half_len_km * math.cos(az) / 111.32
     dlng = half_len_km * math.sin(az) / (111.32 * math.cos(math.radians(eq_lat)))
     return (eq_lat + dlat, eq_lng + dlng), (eq_lat - dlat, eq_lng - dlng)
+
+
+def _bearing_deg(lat1, lng1, lat2, lng2):
+    """正向方位角（度，北偏东），从 (lat1,lng1) 到 (lat2,lng2)。"""
+    dlng = math.radians(lng2 - lng1)
+    lat1r, lat2r = math.radians(lat1), math.radians(lat2)
+    y = math.sin(dlng) * math.cos(lat2r)
+    x = math.cos(lat1r) * math.sin(lat2r) - math.sin(lat1r) * math.cos(lat2r) * math.cos(dlng)
+    return math.degrees(math.atan2(y, x)) % 360.0
+
+
+def directionality_factor(bearing_deg, strike_deg, mag):
+    """方向性振幅调制因子 F_dir = 1 + β(M)·cos²(θ)。
+    θ = 站点方位角 - 断层走向；β(M): M<6.5→0, M7→0.06, M7.5→0.12, M8→0.18。
+    返回 (F_dir, sigma_dir) 其中 σ_dir = β·|cos(θ)| 计入 σ_source。"""
+    if not DIRECTIONALITY_ENABLED or strike_deg is None:
+        return 1.0, 0.0
+    m = float(mag)
+    if m < 6.5:
+        return 1.0, 0.0
+    if m >= 8.5:
+        beta = 0.18
+    elif m >= 8.0:
+        beta = 0.12 + 0.06 * (m - 8.0) / 0.5
+    elif m >= 7.5:
+        beta = 0.06 + 0.06 * (m - 7.5) / 0.5
+    else:
+        beta = 0.06 * (m - 6.5) / 1.0
+    theta = math.radians((bearing_deg - strike_deg) % 360.0)
+    cos2 = math.cos(theta) ** 2
+    f_dir = 1.0 + beta * cos2
+    sigma_dir = beta * abs(math.cos(theta))
+    return f_dir, sigma_dir
 
 
 def dist_to_segment_km(lat, lng, eq_lat, eq_lng, length_km, strike):
@@ -1863,6 +1897,15 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
     # PGV 分段残差修正（区域×距离查表，对数域上调）
     if pgv_delta:
         pgv_rock *= 10.0 ** pgv_delta
+    # 方向性振幅调制（A4）：cos²(θ) 椭圆等值线，走向前方抬升
+    _f_dir = 1.0
+    _sigma_dir = 0.0
+    if strike is not None and source_model in ("line", "line_azimuth") and not academic:
+        _bearing = _bearing_deg(eq_lat, eq_lng, target_lat, target_lng)
+        _f_dir, _sigma_dir = directionality_factor(_bearing, strike, m)
+        if _f_dir != 1.0:
+            pga_rock *= _f_dir
+            pgv_rock *= _f_dir
     # 场地放大：PGA/PGV 分别作用（PGV 独立放大系数，可配置关闭）
     pga = pga_rock * amp
     pgv = pgv_rock * amp_pgv
@@ -1903,6 +1946,7 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
         sigma_att_eff = (1.0 - s_deep) * sigma_att_eff + s_deep * ZONE_SIGMA.get(zone_used, 0.6)
     else:
         sigma_att_eff = ZONE_SIGMA.get(zone_used, 0.6)
+    sigma_source_cand = math.sqrt(sigma_source_cand ** 2 + _sigma_dir ** 2)
     sigma, sigma_components = _sigma_total(m, r_used, zone_used, vs30_source, source_model,
                                            deep_event, far_field, amp, axis=axis,
                                            depth=float(depth),
@@ -2310,6 +2354,31 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
                                 + (1.0 - blend_w) * lg_pga_n)
             pgv_rock = 10.0 ** (blend_w * np.log10(np.maximum(pgv_rock, 1e-9))
                                 + (1.0 - blend_w) * lg_pgv_n)
+        # 方向性振幅调制（A4）：cos²(θ) 椭圆等值线，走向前方抬升
+        if (top is not None or strike0 is not None) and DIRECTIONALITY_ENABLED and not academic:
+            _strike_eff = top["strike"] if top else strike0
+            _bearings = np.degrees(np.arctan2(
+                np.sin(np.radians(flat_lngs - eq_lng)) * np.cos(np.radians(flat_lats)),
+                np.cos(np.radians(eq_lat)) * np.sin(np.radians(flat_lats))
+                - np.sin(np.radians(eq_lat)) * np.cos(np.radians(flat_lats))
+                * np.cos(np.radians(flat_lngs - eq_lng))
+            )) % 360.0
+            _theta = np.radians((_bearings - _strike_eff) % 360.0)
+            _cos2 = np.cos(_theta) ** 2
+            if m >= 8.5:
+                _beta = 0.18
+            elif m >= 8.0:
+                _beta = 0.12 + 0.06 * (m - 8.0) / 0.5
+            elif m >= 7.5:
+                _beta = 0.06 + 0.06 * (m - 7.5) / 0.5
+            elif m >= 6.5:
+                _beta = 0.06 * (m - 6.5) / 1.0
+            else:
+                _beta = 0.0
+            if _beta > 0:
+                _f_dir = 1.0 + _beta * _cos2
+                pga_rock *= _f_dir
+                pgv_rock *= _f_dir
         rock = (pga_rock, pgv_rock)
     intensity = _vectorized_pipeline(m, r_used, vs, zone_idx, depth=float(depth),
                                      blend_w=blend_w, blend_neigh=blend_neigh, rock=rock,

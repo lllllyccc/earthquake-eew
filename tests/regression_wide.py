@@ -490,6 +490,26 @@ def run_nl_sigma_regional():
         ie._gmpe_regional = saved_cache
 
 
+def run_directionality():
+    print("\n--- M. 方向性振幅调制 (A4) ---")
+    f1, s1 = ie.directionality_factor(0.0, 0.0, 8.0)
+    f2, s2 = ie.directionality_factor(0.0, 90.0, 8.0)
+    f3, s3 = ie.directionality_factor(0.0, 0.0, 6.0)
+    check("M8 沿走向 F>1", f1 > 1.0, "F=%.4f" % f1)
+    check("M8 垂直走向 F=1", abs(f2 - 1.0) < 1e-9, "F=%.4f" % f2)
+    check("M6 无方向性 F=1", abs(f3 - 1.0) < 1e-9, "F=%.4f" % f3)
+    r_dir = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.2, 103.6, vs30=445,
+                                   event_time=1210576081)
+    r_no_dir = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.2, 103.6, vs30=445,
+                                      event_time=1210576081, academic=True)
+    check("方向性抬升 ΔI>0 (line source)", r_dir["intensity"] > r_no_dir["intensity"],
+          "dir=%.2f nodir=%.2f Δ=%.2f" % (r_dir["intensity"], r_no_dir["intensity"],
+                                            r_dir["intensity"] - r_no_dir["intensity"]))
+    f4, s4 = ie.directionality_factor(45.0, 45.0, 8.0)
+    check("σ_dir>0 (沿走向)", s4 > 0, "σ_dir=%.4f" % s4)
+    check("σ_dir=0 (垂直)", abs(s2) < 1e-9, "σ_dir=%.4f" % s2)
+
+
 def main():
     t0 = time.time()
     print("=" * 72)
@@ -506,6 +526,7 @@ def main():
     run_sigma_prob()
     run_countdown()
     run_nl_sigma_regional()
+    run_directionality()
     run_perf()
     dt = time.time() - t0
     print("-" * 72)

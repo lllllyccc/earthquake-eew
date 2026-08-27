@@ -64,6 +64,8 @@ backup_status = {
 
 mech_status = {"last_check": None, "updated": 0}
 
+ws_metrics = {}  # 从 ws_server 同步的运行时指标
+
 processed_events = set()
 MAX_PROCESSED_EVENTS = 1000
 
@@ -81,7 +83,8 @@ def load_config():
             "SOUND_TYPE": "electronic",
             "CALL_DURATION": "0",
             "PUSH_URL": "",
-            "PANEL_URL": ""
+            "PANEL_URL": "",
+            "EQLIST_FALLBACK": False
         }
     ]
     with _config_lock:
@@ -95,6 +98,7 @@ def load_config():
                         if "MAX_DISTANCE_KM" not in c:
                             c["MAX_DISTANCE_KM"] = 1000.0
                         c.setdefault("PANEL_URL", "")
+                        c.setdefault("EQLIST_FALLBACK", False)
                     return cfg
             except Exception as e:
                 logger.error("读取配置文件失败: %s", e)
@@ -693,6 +697,7 @@ class WsStatusUpdate(BaseModel):
     backup_source: str | None = None
     last_check: str | None = None
     usgs_mech_updated: int | None = None
+    metrics: dict | None = None
 
 @app.post("/api/ws_status")
 def update_ws_status(data: WsStatusUpdate):
@@ -714,6 +719,8 @@ def update_ws_status(data: WsStatusUpdate):
             backup_status[mapped] = v
         elif mapped in mech_status:
             mech_status[mapped] = v
+    if data.metrics:
+        ws_metrics.update(data.metrics)
     return {"ok": True}
 
 @app.get("/api/config")
@@ -739,6 +746,27 @@ def api_status():
         "usgs_mech_last_check": mech_status.get("last_check"),
         "cpu": psutil.cpu_percent(),
         "memory": psutil.virtual_memory().percent
+    }
+
+
+@app.get("/api/metrics")
+def api_metrics():
+    """运行时指标 JSON（供面板/监控系统采集）"""
+    avg_latency = 0.0
+    if ws_metrics.get("engine_latency_ms_count", 0) > 0:
+        avg_latency = ws_metrics["engine_latency_ms_sum"] / ws_metrics["engine_latency_ms_count"]
+    return {
+        "eew_messages": ws_metrics.get("eew_messages", 0),
+        "eqlist_messages": ws_metrics.get("eqlist_messages", 0),
+        "push_total": ws_metrics.get("push_total", 0),
+        "push_ok": ws_metrics.get("push_ok", 0),
+        "push_fail": ws_metrics.get("push_fail", 0),
+        "push_retry": ws_metrics.get("push_retry", 0),
+        "engine_latency_ms_avg": round(avg_latency, 2),
+        "engine_latency_ms_count": ws_metrics.get("engine_latency_ms_count", 0),
+        "watchdog_reconnects": ws_metrics.get("watchdog_reconnects", 0),
+        "cpu": psutil.cpu_percent(),
+        "memory": psutil.virtual_memory().percent,
     }
 
 
@@ -1134,12 +1162,12 @@ def _push_server_status():
 
 
 @app.post("/update/{loc_id}")
-def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...), panel_url: str = Form(""), name: str = Form(None)):
+def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...), panel_url: str = Form(""), name: str = Form(None), eqlist_fallback: str = Form("off")):
     cfgs = load_config()
     for c in cfgs:
         if c["id"] == loc_id:
             if name is not None and name.strip():
-                c["name"] = name.strip()  # 前端编辑表单会提交 name，此前被静默忽略导致改名丢失
+                c["name"] = name.strip()
             c["MY_LAT"] = lat
             c["MY_LNG"] = lng
             c["MIN_INTENSITY"] = min_intensity
@@ -1149,18 +1177,20 @@ def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_
             c["CALL_DURATION"] = call
             c["PUSH_URL"] = push_url
             c["PANEL_URL"] = panel_url
+            c["EQLIST_FALLBACK"] = eqlist_fallback == "on"
             break
     save_config(cfgs)
     return HTMLResponse(f'<script>alert("{escape("当前策略配置更新成功！")}");window.location.href="/";</script>')
 
 @app.post("/add")
-def add_loc(name: str = Form(...), lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...), panel_url: str = Form("")):
+def add_loc(name: str = Form(...), lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...), panel_url: str = Form(""), eqlist_fallback: str = Form("off")):
     cfgs = load_config()
     new_id = max([c["id"] for c in cfgs]) + 1 if cfgs else 1
     cfgs.append({
         "id": new_id, "name": name, "MY_LAT": lat, "MY_LNG": lng,
         "MIN_INTENSITY": min_intensity, "MAX_INTENSITY": max_intensity, "MAX_DISTANCE_KM": max_distance,
-        "SOUND_TYPE": sound, "CALL_DURATION": call, "PUSH_URL": push_url, "PANEL_URL": panel_url
+        "SOUND_TYPE": sound, "CALL_DURATION": call, "PUSH_URL": push_url, "PANEL_URL": panel_url,
+        "EQLIST_FALLBACK": eqlist_fallback == "on"
     })
     save_config(cfgs)
     logger.info("新增监控策略: %s (ID: %d)", name, new_id)

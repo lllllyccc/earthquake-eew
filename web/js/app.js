@@ -148,6 +148,9 @@ async function pageDashboard(view) {
         <div class="fg"><label>持续呼叫</label>
           <select name="call"><option value="0" selected>关闭</option><option value="1">开启</option></select>
         </div>
+        <div class="fg"><label>eqlist 兜底</label>
+          <select name="eqlist_fallback"><option value="off" selected>关闭</option><option value="on">开启</option></select>
+        </div>
         <div class="fg" style="grid-column:1/-1;"><label>Bark PUSH URL</label><input name="push_url" placeholder="https://api.day.app/REDACTED"></div>
         <div class="fg" style="grid-column:1/-1;"><label>详情页地址</label><input name="panel_url" placeholder="https://eew.example.com"></div>
         <div class="form-actions" style="grid-column:1/-1;"><button class="btn primary" type="submit">添加策略</button></div>
@@ -224,7 +227,7 @@ function strategyCard(c) {
     <div class="strategy-head">
       <div>
         <div class="name">${safe}</div>
-        <div class="meta">烈度 ${c.MIN_INTENSITY}–${c.MAX_INTENSITY} · 距离≤${c.MAX_DISTANCE_KM || 1000}km · ${sound}${c.CALL_DURATION === '1' ? ' · 持续呼叫' : ''}</div>
+        <div class="meta">烈度 ${c.MIN_INTENSITY}–${c.MAX_INTENSITY} · 距离≤${c.MAX_DISTANCE_KM || 1000}km · ${sound}${c.CALL_DURATION === '1' ? ' · 持续呼叫' : ''}${c.EQLIST_FALLBACK ? ' · ⚡兜底' : ''}</div>
       </div>
       <div class="ops">
         <a class="btn warn sm" href="/test/${c.id}">测试</a>
@@ -248,6 +251,10 @@ function strategyCard(c) {
         <div class="fg"><label>持续呼叫</label><select name="call">
           <option value="0" ${String(c.CALL_DURATION) !== '1' ? 'selected' : ''}>关闭</option>
           <option value="1" ${String(c.CALL_DURATION) === '1' ? 'selected' : ''}>开启</option>
+        </select></div>
+        <div class="fg"><label>eqlist 兜底</label><select name="eqlist_fallback">
+          <option value="off" ${!c.EQLIST_FALLBACK ? 'selected' : ''}>关闭</option>
+          <option value="on" ${c.EQLIST_FALLBACK ? 'selected' : ''}>开启</option>
         </select></div>
         <div class="fg" style="grid-column:1/-1;"><label>Bark PUSH URL</label><input name="push_url" value="${esc(c.PUSH_URL || '')}"></div>
         <div class="fg" style="grid-column:1/-1;"><label>详情页地址</label><input name="panel_url" value="${esc(c.PANEL_URL || '')}" placeholder="https://eew.example.com"></div>

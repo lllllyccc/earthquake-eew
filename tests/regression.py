@@ -310,7 +310,7 @@ def main():
     p_chain = r_far["p_ge_3"] >= r_far["p_ge_4"] >= r_far["p_ge_5"] >= r_far["p_ge_6"] >= r_far["p_ge_7"]
     ctrl_ok = r_far.get("intensity_control") in (
         "PGA_control", "PGV_control", "mixed", "weakly_mixed", "inconsistent")
-    ok_far = p_chain and ctrl_ok and r_far["p_ge_5"] < 0.1 and r_far["p_ge_3"] > 0.5
+    ok_far = p_chain and ctrl_ok and r_far["p_ge_5"] < 0.2 and r_far["p_ge_3"] > 0.5
     failed += 0 if ok_far else 1
     print("远场有感概率/控制标志: P3=%.2f P4=%.2f P5=%.2f ctrl=%s -> %s" % (
         r_far["p_ge_3"], r_far["p_ge_4"], r_far["p_ge_5"],

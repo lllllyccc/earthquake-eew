@@ -34,6 +34,7 @@ engine_apply_config()  # 读取 engine_config.json（环境变量优先）
 WS_URL = "wss://ws-api.wolfx.jp/all_eew"
 P2P_URL = "wss://api.p2pquake.net/v2/ws"
 USGS_API = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/significant_hour.geojson"
+USGS_ALL_API = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson"
 MONITOR_PORT = int(os.environ.get("EEW_PORT", "8090"))
 CONFIG_PATH = os.path.expanduser("~/earthquake-eew/config.json")
 LOG_PATH = os.path.expanduser("~/earthquake-eew/ws_connection.log")
@@ -177,16 +178,25 @@ def calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth, event_time=None,
 
 
 def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=0, depth=0,
-                       is_test=False, distance_km=0, engine_detail=None, revised=False):
-    title = f"{'🔄【震级修订】' if revised else ''}🚨地震预警({'测试' if is_test else loc_cfg['name']})"
-    body = (f"【避险通知】{location}发生{mag}级地震！\n"
-            f"预计{countdown}秒后影响 {loc_cfg['name'].split('(')[0]}\n"
-            f"预估烈度: {intensity:.1f}级\n"
-            f"震级: M{mag}\n"
-            f"位置: {location}\n"
-            f"纬度: {lat:.4f}\n"
-            f"经度: {lng:.4f}\n"
-            f"深度: {depth:.1f}km")
+                       is_test=False, distance_km=0, engine_detail=None, revised=False,
+                       is_cancel=False):
+    if is_cancel:
+        title = f"🔄 预警已取消({'测试' if is_test else loc_cfg['name']})"
+        body = (f"⚠️ {location}地震预警已取消\n"
+                f"位置: {location}\n"
+                f"纬度: {lat:.4f}\n"
+                f"经度: {lng:.4f}\n"
+                f"深度: {depth:.1f}km")
+    else:
+        title = f"{'🔄【震级修订】' if revised else ''}🚨地震预警({'测试' if is_test else loc_cfg['name']})"
+        body = (f"【避险通知】{location}发生{mag}级地震！\n"
+                f"预计{countdown}秒后影响 {loc_cfg['name'].split('(')[0]}\n"
+                f"预估烈度: {intensity:.1f}级\n"
+                f"震级: M{mag}\n"
+                f"位置: {location}\n"
+                f"纬度: {lat:.4f}\n"
+                f"经度: {lng:.4f}\n"
+                f"深度: {depth:.1f}km")
     base_push_url = loc_cfg.get("PUSH_URL", "").strip()
     if not base_push_url:
         return False
@@ -241,9 +251,14 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
     params = {"level": level, "volume": "5", "group": "Earthquake", "sound": sound, "call": call, "url": detail_url}
     try:
         res = requests.get(url, params=params, timeout=10)
-        return res.status_code == 200
+        ok = res.status_code == 200
+        _metrics["push_total"] += 1
+        _metrics["push_ok" if ok else "push_fail"] += 1
+        return ok
     except Exception as e:
         logger.error("推送异常: %s", e)
+        _metrics["push_total"] += 1
+        _metrics["push_fail"] += 1
         return False
 
 
@@ -268,6 +283,7 @@ def _schedule_push_retry(sig_key, loc_cfg, location, mag, intensity, countdown,
     if sig_key in _push_retry_inflight:
         return
     _push_retry_inflight.add(sig_key)
+    _metrics["push_retry"] += 1
     t = threading.Timer(30.0, _retry)
     t.daemon = True
     t.start()
@@ -322,6 +338,17 @@ processed_events = {}   # 去重表（dict 保持插入序，便于淘汰最旧�
 MAX_PROCESSED = 1000
 _pushed_sig = {}        # (event_key, strategy) -> {"mag","intensity","ts"} 已推送签名，支持升级补推
 _event_state = {}       # event_key -> {"mag": 当前采用震级, "reports": 报次}（融合关闭时使用）
+_metrics = {            # 运行时指标，供 monitor /api/metrics 读取
+    "eew_messages": 0,
+    "eqlist_messages": 0,
+    "push_total": 0,
+    "push_ok": 0,
+    "push_fail": 0,
+    "push_retry": 0,
+    "engine_latency_ms_sum": 0.0,
+    "engine_latency_ms_count": 0,
+    "watchdog_reconnects": 0,
+}
 
 # 补推阈值（激进档：震级上修>=0.4 或 烈度上修>=0.8 即补推一次）
 PUSH_REGRADE_MAG_DELTA = float(os.environ.get("EEW_PUSH_REPUSH_MAG", "0.4"))
@@ -368,6 +395,7 @@ def _should_push(key, strategy_name, mag=None, intensity=None):
 
 def process_eqlist(event_data):
     """处理 wolfx 地震列表（cenc_eqlist/jma_eqlist）：仅记录日志，不触发预警推送"""
+    _metrics["eqlist_messages"] += 1
     msg_type = event_data.get("type", "unknown")
     results_all = []
     for key, eq in event_data.items():
@@ -416,11 +444,21 @@ def process_eqlist(event_data):
                 "EventID": event_id,
             }
             event_results = []
+            # 兜底触发预检：查该事件是否已被 EEW 推过（任一策略有记录即认为已推）
+            already_pushed_eew = False
+            if event_id:
+                already_pushed_eew = any(
+                    event_id in sig_key or sig_key.endswith(":" + event_id)
+                    for sig_key in _pushed_sig
+                )
             for loc in SharedState.get_config():
                 local_intensity, ires = calc_intensity_detail(loc, eq_lat, eq_lng, mag, depth, event_time)
                 distance = ires["dist_km"]
                 countdown = calc_countdown(distance, depth, mag)
-                event_results.append({
+                min_i = float(loc["MIN_INTENSITY"])
+                max_i = float(loc["MAX_INTENSITY"])
+                max_distance = float(loc.get("MAX_DISTANCE_KM", 1000.0))
+                row = {
                     "strategy": loc["name"],
                     "distance_km": round(distance, 1),
                     "local_intensity": round(local_intensity, 1),
@@ -433,8 +471,26 @@ def process_eqlist(event_data):
                     "r_used_km": ires["r_used_km"],
                     "source_model": ires["source_model"],
                     "rupture_km": ires["rupture_km"],
-                    "triggered": False,  # 列表数据仅记录，不触发预警
-                })
+                    "triggered": False,
+                }
+                # 兜底触发：eqlist 开启 + 烈度达标 + EEW 未推送 → 补发
+                fallback = loc.get("EQLIST_FALLBACK", False)
+                triggered_fb = (fallback
+                                and min_i <= local_intensity <= max_i
+                                and (countdown > 0 or distance <= 30)
+                                and distance <= max_distance
+                                and not already_pushed_eew)
+                if triggered_fb:
+                    ok_push = trigger_bark_alert(eq_loc, mag, local_intensity, countdown, loc,
+                                                 eq_lat, eq_lng, depth, distance_km=distance,
+                                                 engine_detail=ires)
+                    row["triggered"] = True
+                    row["delivered"] = bool(ok_push)
+                    row["fallback"] = True
+                    already_pushed_eew = True
+                    logger.info("[eqlist兜底] 触发预警: %s, 距离%.0fkm, 烈度%.1f, 倒计时%ds",
+                                loc["name"], distance, local_intensity, countdown)
+                event_results.append(row)
                 # 修复：此日志原先缩进在 for 循环外——配置为空时 loc/ires 未定义抛 NameError
                 # 被 except 吞掉，导致该地震整条记录不落盘；非空时也只打印最后一个策略
                 logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
@@ -459,6 +515,7 @@ def process_event(event_data, dedup_key=None):
     if not is_eew_type(msg_type):
         return event_results
 
+    _metrics["eew_messages"] += 1
     api_source = event_data.get("api", msg_type)
     eq_lat = parse_magnitude(event_data.get("Latitude", 0))
     eq_lng = parse_magnitude(event_data.get("Longitude", 0))
@@ -475,9 +532,27 @@ def process_event(event_data, dedup_key=None):
         logger.warning("跳过无效地震数据: %s M%.1f (%.2f, %.2f)", eq_loc, mag, eq_lat, eq_lng)
         return event_results
 
-    # 取消报最先处理：不进去重表、不污染融合簇（取消报数值不可信）
+    # 取消报处理：对已推送策略发撤回通知，不进融合簇（取消报数值不可信）
     if is_cancel:
-        logger.info("EEW 取消报跳过: %s", eq_loc)
+        retract_count = 0
+        for (ek, strat), rec in list(_pushed_sig.items()):
+            if event_id and (ek == event_id or ek.endswith(":" + event_id)):
+                for loc in SharedState.get_config():
+                    if loc["name"] == strat:
+                        trigger_bark_alert(eq_loc, rec.get("mag", 0), 0, 0,
+                                           loc, eq_lat, eq_lng, depth,
+                                           is_cancel=True)
+                        retract_count += 1
+                        logger.info("取消报撤回推送: %s -> %s", eq_loc, strat)
+                        break
+        log_earthquake_event({"type": "cancel", "api": api_source,
+                              "HypoCenter": eq_loc, "Magnitude": mag,
+                              "Latitude": eq_lat, "Longitude": eq_lng,
+                              "Depth": depth, "EventID": event_id},
+                             [{"strategy": s, "triggered": False, "cancelled": True}
+                              for s in (SharedState.get_config() or [])])
+        logger.info("EEW 取消报: %s (已推送策略: %d/%d)", eq_loc,
+                     retract_count, len(list(_pushed_sig.keys())))
         return event_results
 
     # ---- 跨源聚类与震级融合 ----
@@ -534,6 +609,7 @@ def process_event(event_data, dedup_key=None):
     log_ws_event("INFO", "EEW [{}]: {} {}({}) depth={}km{}".format(
         api_source, eq_loc, disp_mag, _mag_type, depth, " (最终报)" if is_final else ""))
 
+    _t_engine = time.monotonic()
     for loc in SharedState.get_config():
         local_intensity, ires = calc_intensity_detail(
             loc, eq_lat, eq_lng, mag_used, depth, event_time,
@@ -580,6 +656,10 @@ def process_event(event_data, dedup_key=None):
                                          distance, ires, revised_flag)
         logger.info("计算链路: %s | %s", loc["name"], ires["chain"])
 
+    _engine_ms = (time.monotonic() - _t_engine) * 1000.0
+    _metrics["engine_latency_ms_sum"] += _engine_ms
+    _metrics["engine_latency_ms_count"] += 1
+
     SharedState.update_status({"last_event": "{} {}".format(eq_loc, disp_mag)})
     log_earthquake_event(event_data, event_results, is_final=is_final)
     # 实测台站对照库：记录本次事件预测快照（供后续与台站实测做延迟对比）
@@ -607,6 +687,7 @@ def wolfx_loop():
             ws = create_connection(WS_URL, timeout=30, header={"User-Agent": "Mozilla/5.0"})
             ws.sock.settimeout(75)
             reconnect_count += 1
+            _metrics["watchdog_reconnects"] += 1
             backoff = 5
             last_msg_ts = time.time()
             _wolfx_status.update({"ws_connected": True, "ws_error": "", "ws_reconnects": reconnect_count})
@@ -766,18 +847,56 @@ def usgs_loop():
         except Exception as e:
             logger.error("[USGS] 解析/处理异常: %s", e)
 
+def usgs_all_loop():
+    """USGS 全量轮询：M1.0+ 全球事件（补 significant_hour 的 M5~5.5 盲区）"""
+    while True:
+        time.sleep(15)
+        if _wolfx_status.get("ws_connected"):
+            continue
+        try:
+            resp = requests.get(USGS_ALL_API, timeout=10)
+            ok = (resp.status_code == 200)
+        except Exception as e:
+            logger.error("[USGS-ALL] 异常: %s", e)
+            ok = False
+        if not ok:
+            continue
+        try:
+            for feature in resp.json().get("features", []):
+                props = feature.get("properties", {})
+                coords = feature.get("geometry", {}).get("coordinates", [0,0,0])
+                if time.time() - props.get("time",0)/1000 > 300:
+                    continue
+                mag_val = props.get("mag", 0)
+                if (mag_val or 0) < 4.5:
+                    continue
+                event_data = {
+                    "type": "eew",
+                    "api": "usgs",
+                    "Location": props.get("place", ""),
+                    "Mag": mag_val,
+                    "Latitude": coords[1],
+                    "Longitude": coords[0],
+                    "Depth": coords[2] if len(coords) > 2 else 0,
+                    "time": props.get("time", 0) / 1000.0,
+                }
+                dedup_key = "usgs_all:{}".format(feature.get("id", ""))
+                process_event(event_data, dedup_key=dedup_key)
+        except Exception as e:
+            logger.error("[USGS-ALL] 解析/处理异常: %s", e)
+
 # ==== 启动 ====
 _wolfx_status = {"ws_connected": False, "ws_error": "", "ws_reconnects": 0}  # 供心跳线程读取
 
 def status_heartbeat():
-    """每30秒向monitor同步一次完整采集状态（含备用源标记），防止monitor重启后状态丢失。
-    此前只同步 _wolfx_status 三个键，backup_active/backup_source 一旦写过便永远留在 monitor 侧。"""
+    """每30秒向monitor同步一次完整采集状态（含备用源标记+运行时指标），防止monitor重启后状态丢失。"""
     while True:
         time.sleep(30)
         with _backup_lock:
             snap = dict(_wolfx_status)
             snap["backup_active"] = _backup_source["name"] is not None
             snap["backup_source"] = _backup_source["name"] or ""
+        snap["metrics"] = dict(_metrics)
         SharedState.update_status(snap)
 
 if __name__ == "__main__":
@@ -785,6 +904,7 @@ if __name__ == "__main__":
     threading.Thread(target=_status_report_worker, daemon=True, name="status-reporter").start()
     threading.Thread(target=p2p_loop, daemon=True, name="p2p-backup").start()
     threading.Thread(target=usgs_loop, daemon=True, name="usgs-backup").start()
+    threading.Thread(target=usgs_all_loop, daemon=True, name="usgs-all").start()
     threading.Thread(target=status_heartbeat, daemon=True, name="status-hb").start()
     # USGS 机制解延迟更新（延迟几分钟后拉取，按 50km/10min/0.5级 匹配覆盖断层走向）
     start_usgs_mech_poller(
