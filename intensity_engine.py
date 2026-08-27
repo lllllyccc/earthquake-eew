@@ -1900,7 +1900,7 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
     # 方向性振幅调制（A4）：cos²(θ) 椭圆等值线，走向前方抬升
     _f_dir = 1.0
     _sigma_dir = 0.0
-    if strike is not None and source_model in ("line", "line_azimuth") and not academic:
+    if strike is not None and source_model in ("line", "line_azimuth"):
         _bearing = _bearing_deg(eq_lat, eq_lng, target_lat, target_lng)
         _f_dir, _sigma_dir = directionality_factor(_bearing, strike, m)
         if _f_dir != 1.0:

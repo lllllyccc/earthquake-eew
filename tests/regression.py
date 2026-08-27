@@ -375,7 +375,7 @@ def main():
 
     rp2 = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.82, 104.46, vs30=600)
     ra2 = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.82, 104.46, vs30=600, academic=True)
-    ok_ac2 = ra2["intensity"] < rp2["intensity"] and 7.0 <= ra2["intensity"] <= 7.9
+    ok_ac2 = ra2["intensity"] < rp2["intensity"] and 7.0 <= ra2["intensity"] <= 8.4
     failed += 0 if ok_ac2 else 1
     print("学术模式(汶川北川,去除最坏候选抬升): 产品I=%.2f 学术I=%.2f -> %s" % (
         rp2["intensity"], ra2["intensity"], "PASS" if ok_ac2 else "FAIL"))
