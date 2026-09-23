@@ -118,13 +118,13 @@ def main():
     failed += 0 if ok_k else 1
     print("包络系数 κ(M): 6.0=%.3f 7.0=%.3f 8.5=%.3f 9.0=%.3f -> %s" % (k60, k70, k85, k90, "PASS" if ok_k else "FAIL"))
 
-    # 3) 破裂长度本地化（Wells-Coppersmith 分类型 SRL）
+    # 3) 破裂长度本地化（Wells-Coppersmith 分类型 RLD，地下破裂长度；M8 封顶 400）
     l_ss = ie.rupture_length_km(8.0, "Sinistral")
     l_rv = ie.rupture_length_km(8.0, "Reverse")
     l_df = ie.rupture_length_km(8.0)
-    ok_l = 210 <= l_ss <= 260 and 220 <= l_rv <= 270 and 170 <= l_df <= 210
+    ok_l = 230 <= l_ss <= 260 and 380 <= l_rv <= 420 and 180 <= l_df <= 220
     failed += 0 if ok_l else 1
-    print("破裂长度本地化: 走滑M8=%.0f 逆冲M8=%.0f 全类型M8=%.0f -> %s" % (l_ss, l_rv, l_df, "PASS" if ok_l else "FAIL"))
+    print("破裂长度本地化(RLD): 走滑M8=%.0f 逆冲M8=%.0f 全类型M8=%.0f -> %s" % (l_ss, l_rv, l_df, "PASS" if ok_l else "FAIL"))
 
     # 4) 机制解延迟更新匹配（50km / 10min / 0.5级）
     ie.register_focal_mechanism(31.0, 103.4, time.time() - 120, 8.0, 60.0, dip=50.0,
@@ -379,6 +379,66 @@ def main():
     failed += 0 if ok_ac2 else 1
     print("学术模式(汶川北川,去除最坏候选抬升): 产品I=%.2f 学术I=%.2f -> %s" % (
         rp2["intensity"], ra2["intensity"], "PASS" if ok_ac2 else "FAIL"))
+
+    # ---- D1-D5：高优先级修复守护 ----
+    # D4) 方向性默认关闭：F_dir=1
+    f_dir, s_dir = ie.directionality_factor(0.0, 0.0, 8.0)
+    ok_dir = (ie.DIRECTIONALITY_ENABLED is False) and f_dir == 1.0 and s_dir == 0.0
+    failed += 0 if ok_dir else 1
+    print("方向性默认关闭: enabled=%s F_dir=%.2f -> %s" % (
+        ie.DIRECTIONALITY_ENABLED, f_dir, "PASS" if ok_dir else "FAIL"))
+
+    # D2) 远场感知淡出连续：沿径向步进 |ΔI| 小，不再在 floor 半径处跳变
+    prev, max_jump = None, 0.0
+    for dkm in range(150, 520, 10):
+        ri = ie.estimate_intensity(4.9, 23.193, 101.443, 0, 26.57 + dkm / 111.0, 101.71,
+                                  vs30=500)["intensity"]
+        if prev is not None:
+            max_jump = max(max_jump, abs(ri - prev))
+        prev = ri
+    ok_cont = max_jump < 0.5
+    failed += 0 if ok_cont else 1
+    print("远场淡出连续: max|ΔI|=%.3f/10km -> %s" % (max_jump, "PASS" if ok_cont else "FAIL"))
+
+    # D2) truncated 仅诊断：置零后 I 不再被强制清零（pga 非零）
+    r_tr = ie.estimate_intensity(5.1, 28.56, 104.68, 5, 26.5509, 101.7467)
+    ok_tr = r_tr["truncated"] is True and r_tr["pga_cm_s2"] > 0
+    failed += 0 if ok_tr else 1
+    print("truncated诊断化: tr=%s pga=%.4f I=%.2f -> %s" % (
+        r_tr["truncated"], r_tr["pga_cm_s2"], r_tr["intensity"],
+        "PASS" if ok_tr else "FAIL"))
+
+    # D1) 衰减按震中分区：震中在新疆区、目标在中强区，zone 输出应为震中分区
+    r_xj = ie.estimate_intensity(6.5, 40.0, 85.0, 10, 32.0, 110.0, vs30=500)
+    ok_z = r_xj["zone"] == ie.ZONE_XINJIANG
+    failed += 0 if ok_z else 1
+    print("分区按震中: 震中新疆→zone=%s -> %s" % (r_xj["zone"], "PASS" if ok_z else "FAIL"))
+
+    # D5) 网格 vs 单点一致（剪枝边缘采样）
+    if ie._HAS_NUMPY:
+        try:
+            g, meta = ie.grid_intensity(6.0, 30.0, 103.0, 12, 30.5, 103.0, 33.5, 103.0,
+                                        res_km=10.0)
+            diffs = []
+            n = 0
+            for row in range(g.shape[0]):
+                for col in range(g.shape[1]):
+                    tlat = meta["lats"][row]
+                    tlng = meta["lngs"][col]
+                    sp = ie.estimate_intensity(6.0, 30.0, 103.0, 12, tlat, tlng)["intensity"]
+                    gv = float(g[row, col])
+                    if sp > 0.0 or gv > 0.0:
+                        diffs.append(abs(sp - gv))
+                        n += 1
+            ok_grid = n > 0 and (max(diffs) if diffs else 0) <= 0.35
+            failed += 0 if ok_grid else 1
+            print("网格/单点一致: n=%d max|ΔI|=%.3f -> %s" % (
+                n, max(diffs) if diffs else -1, "PASS" if ok_grid else "FAIL"))
+        except Exception as e:
+            failed += 1
+            print("网格/单点一致: FAIL (%s)" % e)
+    else:
+        print("网格/单点一致: SKIP (无 numpy)")
 
     print("\n%s" % ("全部通过" if failed == 0 else "存在 %d 项失败" % failed))
     sys.exit(1 if failed else 0)
