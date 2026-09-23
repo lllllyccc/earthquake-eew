@@ -122,9 +122,14 @@ def main():
     l_ss = ie.rupture_length_km(8.0, "Sinistral")
     l_rv = ie.rupture_length_km(8.0, "Reverse")
     l_df = ie.rupture_length_km(8.0)
+    l_ss7 = ie.rupture_length_km(7.0, "Sinistral")
+    l_rv7 = ie.rupture_length_km(7.0, "Reverse")
+    l_nm7 = ie.rupture_length_km(7.0, "Normal")
     ok_l = 230 <= l_ss <= 260 and 380 <= l_rv <= 420 and 180 <= l_df <= 220
-    failed += 0 if ok_l else 1
-    print("破裂长度本地化(RLD): 走滑M8=%.0f 逆冲M8=%.0f 全类型M8=%.0f -> %s" % (l_ss, l_rv, l_df, "PASS" if ok_l else "FAIL"))
+    ok_l7 = 50 <= l_ss7 <= 70 and 200 <= l_rv7 <= 280 and 180 <= l_nm7 <= 280
+    failed += 0 if (ok_l and ok_l7) else 1
+    print("破裂长度本地化(RLD): 走滑M8=%.0f 逆冲M8=%.0f 全类型M8=%.0f | M7 ss=%.0f rv=%.0f nm=%.0f -> %s" % (
+        l_ss, l_rv, l_df, l_ss7, l_rv7, l_nm7, "PASS" if (ok_l and ok_l7) else "FAIL"))
 
     # 4) 机制解延迟更新匹配（50km / 10min / 0.5级）
     ie.register_focal_mechanism(31.0, 103.4, time.time() - 120, 8.0, 60.0, dip=50.0,

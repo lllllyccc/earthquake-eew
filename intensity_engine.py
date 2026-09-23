@@ -18,7 +18,7 @@
   4) 近场饱和: M>=SATURATION_MAG(7.5) 时 PGA clamp 到 1.2g（1176 cm/s²）。
   5) 场地效应: Vs30 -> NEHRP 类 PGA 放大系数（弱震动线性段，对数连续插值）。
   6) 动态剪枝: M<7 圆形剪枝；M>=7 沿破裂走向膨胀矩形剪枝；
-       低于 PRUNE_INTENSITY(1.5) 的点不参与计算并返回 0（无感）。
+       低于 PRUNE_INTENSITY(默认=FADE_I_MIN) 的点不参与计算并返回 0（与感知淡出对齐）。
   7) ML 残差（二期预留）: models/intensity_residual.onnx 存在时用 onnxruntime 修正
        lg(PGA) 残差；文件不存在时残差=0，纯物理预测。
   8) 国标映射: GB/T 17742-2020 附录A
@@ -129,7 +129,7 @@ RUPTURE_B = float(os.environ.get("EEW_RUPTURE_B", "0.59"))               # log10
 ABSORPTION_D = float(os.environ.get("EEW_ABSORPTION_D", "0.0"))          # 高频介质吸收项 -D*Rhyp（默认关）
 PGA_MAX_CM_S2 = float(os.environ.get("EEW_PGA_MAX_CM_S2", "1176"))       # 近场 PGA 物理上限 1.2g
 SATURATION_MAG = float(os.environ.get("EEW_SATURATION_MAG", "7.5"))      # 启用近场饱和的最低震级
-PRUNE_INTENSITY = float(os.environ.get("EEW_PRUNE_INTENSITY", "1.5"))    # 剪枝/无感阈值
+PRUNE_INTENSITY = float(os.environ.get("EEW_PRUNE_INTENSITY", "0.5"))    # 计算剪枝阈值（默认对齐 FADE_I_MIN）
 NO_FEEL_INTENSITY = float(os.environ.get("EEW_NO_FEEL_INTENSITY", "1.5"))# 低于此标记为“无感”
 INTENSITY_FLOOR = float(os.environ.get("EEW_INTENSITY_FLOOR", "0.0"))    # 烈度物理下限（不改策略阈值）
 DEEP_MARK_MIN = float(os.environ.get("EEW_DEEP_MARK_MIN", "30"))          # 深源不确定度标记起点
@@ -438,8 +438,8 @@ _MECH_LOCK = threading.Lock()
 # 注：WC94 未标定到 M9，超大震需封顶（见 rupture_length_km）。
 RUPTURE_COEFS = {
     "strike_slip": {"A": -2.57, "B": 0.62},
-    "reverse": {"A": -0.77, "B": 0.45},
-    "normal": {"A": -1.55, "B": 0.51},
+    "reverse": {"A": -0.76, "B": 0.45},
+    "normal": {"A": -1.14, "B": 0.50},
     # Blaser et al. (2010) 俯冲带系数尚未核实原文，暂占位不启用
     "subduction_interface": None,
     "subduction_intraslab": None,
@@ -1204,13 +1204,12 @@ def _site_nonlinear_factor_vec(rock_arr, vs30s, pgv=False):
 
 # ==================== GB/T 17742-2020 仪器烈度 ====================
 def perception_fade(i_syn, fade_min=None, fade_max=None):
-    """产品层感知淡出：将合成烈度 I_syn 在 [fade_min, fade_max] 内 smoothstep 映射到 [0,1]
-    后乘回 I_syn，得到连续无跳变的产品输出（远场从弱感到无感平滑过渡，取代硬置零）。
-    学术路径不调用本函数。"""
-    lo = NO_FEEL_INTENSITY if fade_max is None else float(fade_max)
-    hi = FADE_I_MIN if fade_min is None else float(fade_min)
-    # 允许调用方按 (min,max) 语义传参；内部统一 lo<=hi 的淡出区间
-    a, b = (hi, lo) if hi <= lo else (lo, hi)
+    """产品层感知淡出：I_syn 在 [a,b] 内 smoothstep 淡出到 0。
+    a=fade_min 或 FADE_I_MIN；b=fade_max 或 NO_FEEL_INTENSITY。学术路径不调用。"""
+    a = FADE_I_MIN if fade_min is None else float(fade_min)
+    b = NO_FEEL_INTENSITY if fade_max is None else float(fade_max)
+    if a > b:
+        a, b = b, a
     if i_syn <= a:
         return 0.0
     if i_syn >= b:
@@ -1222,9 +1221,10 @@ def perception_fade(i_syn, fade_min=None, fade_max=None):
 
 def _perception_fade_vec(i_syn, fade_min=None, fade_max=None):
     """perception_fade 的 numpy 向量化版本。"""
-    lo = NO_FEEL_INTENSITY if fade_max is None else float(fade_max)
-    hi = FADE_I_MIN if fade_min is None else float(fade_min)
-    a, b = (hi, lo) if hi <= lo else (lo, hi)
+    a = FADE_I_MIN if fade_min is None else float(fade_min)
+    b = NO_FEEL_INTENSITY if fade_max is None else float(fade_max)
+    if a > b:
+        a, b = b, a
     i_syn = np.asarray(i_syn, dtype=np.float64)
     out = np.where(i_syn >= b, i_syn, 0.0)
     mid = (i_syn > a) & (i_syn < b)
@@ -2183,11 +2183,11 @@ def _prune_radius(mag, eq_lat, eq_lng, depth):
         return intensity
 
     lo, hi = 0.0, 3000.0
-    if _f(hi) > FADE_I_MIN:
+    if _f(hi) > PRUNE_INTENSITY:
         return hi
     for _ in range(28):
         mid = (lo + hi) / 2.0
-        if _f(mid) > FADE_I_MIN:
+        if _f(mid) > PRUNE_INTENSITY:
             lo = mid
         else:
             hi = mid
