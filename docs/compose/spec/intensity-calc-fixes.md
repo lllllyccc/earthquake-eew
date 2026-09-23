@@ -1,14 +1,25 @@
 ---
 feature: intensity-calc-fixes
-status: in-progress
+status: delivered
 updated: 2026-08-25
 branch: fix/intensity-calc-fixes
-commits: <base-sha>..<head-sha>
+commits: 7a20e723117c2d6fbf7e754f4561e23794294173..5850ae83aa59d7bdaf77d4107ce1043a45e2ea3f
 ---
 
 # 烈度计算高优先级修复（5 项）
 
 ## Report
+
+**What was built** — 烈度引擎 5 项高优先级修复：衰减系数改为按**震中**构造区选取（目标点只做 Vs30 放大，网格整场统一 `zone_src`）；远场双判据硬置零改为连续 GB 映射 + `[FADE_I_MIN, NO_FEEL_INTENSITY]` 感知淡出，`truncated` 仅作诊断；破裂长度改用 Wells & Coppersmith (1994) **地下破裂长度 RLD** 系数并在 400 km 封顶；方向性 cos² 调制默认关闭（`DIRECTIONALITY_ENABLED=0`）；网格剪枝按 `PRUNE_INTENSITY`（默认对齐 `FADE_I_MIN`）+ 软土放大保守估算，与单点输出一致。新增 `perception_fade` / `_perception_fade_vec`，更新模块头与 `next-step-2026-08-25.md`（A0/A0b）。
+
+**Verification** — `python tests/regression.py` PASS（全部通过，含 D1–D5 新用例；网格/单点 max|ΔI|=0.008）；`python tests/regression_wide.py` 仅 K 倒计时 FAIL=`No module named 'requests'`（PRE-EXISTING，与本次无关）；`python tests/test_source_fusion.py` PASS；`py_compile` OK。
+
+**Journey log** —
+- 破裂长度最初只改注释/默认式，审查指出分类型表仍是 SRL 量级；正断改为 RLD `(-1.14, 0.50)` 并补 M7 用例。
+- `_perception_fade_vec` 首版在布尔掩码上广播出错 `(12,)(34,)`，改为 `out[mid]=…` 后网格路径才可用。
+- 剪枝半径最初用基岩 Vs30，软土远场被误剪导致网格/单点差 0.36；改为 `site_factor(200)` + 1.15 倍余量后降到 0.008。
+- `git worktree add` 被会话沙箱禁止，改在主检出开特性分支 `fix/intensity-calc-fixes`。
+- `next-step*.md` 在 `.gitignore`，TODO 更新只在本地文件。
 
 ## [S1] Problem
 
@@ -88,10 +99,10 @@ commits: <base-sha>..<head-sha>
 
 ## Tasks
 
-- [ ] T1: next-step 清单更新 — 验收: `next-step-2026-08-25.md` 增补本轮 5 项修复条目与剩余 13 项待办，状态列与编号不与既有冲突 (covers: S1)
-- [ ] T2: D1 分区改为震源区 — 验收: `estimate_intensity`/网格向量路径均用 `zone_for(eq)`；跨界探针测试通过 (covers: S2 D1; depends: T1)
-- [ ] T3: D2 远场连续化与感知淡出 — 验收: 去掉硬置零；`FADE_I_MIN` 淡出；ia/iv 无伪值；连续性测试通过 (covers: S2 D2 D6; depends: T1)
-- [ ] T4: D3 破裂长度 RLD — 验收: 系数与注释改为 WC94 RLD；参考值测试通过 (covers: S2 D3; depends: T1)
-- [ ] T5: D4 方向性默认关闭 — 验收: 默认 F_dir=1；模块注释更新 (covers: S2 D4; depends: T1)
-- [ ] T6: D5 剪枝与单点一致 — 验收: `_prune_radius`/网格掩码与 D2 淡出对齐；网格 vs 单点一致性测试通过 (covers: S2 D5; depends: T3)
-- [ ] T7: 回归测试更新与全量跑通 — 验收: `tests/regression.py`、`tests/regression_wide.py` 更新语义后 PASS（允许列表中的 PRE-EXISTING 失败注明） (covers: S2 D6; depends: T2, T3, T4, T5, T6)
+- [x] T1: next-step 清单更新 — 验收: `next-step-2026-08-25.md` 增补本轮 5 项修复条目与剩余 13 项待办，状态列与编号不与既有冲突 (covers: S1)
+- [x] T2: D1 分区改为震源区 — 验收: `estimate_intensity`/网格向量路径均用 `zone_for(eq)`；跨界探针测试通过 (covers: S2 D1; depends: T1)
+- [x] T3: D2 远场连续化与感知淡出 — 验收: 去掉硬置零；`FADE_I_MIN` 淡出；ia/iv 无伪值；连续性测试通过 (covers: S2 D2 D6; depends: T1)
+- [x] T4: D3 破裂长度 RLD — 验收: 系数与注释改为 WC94 RLD；参考值测试通过 (covers: S2 D3; depends: T1)
+- [x] T5: D4 方向性默认关闭 — 验收: 默认 F_dir=1；模块注释更新 (covers: S2 D4; depends: T1)
+- [x] T6: D5 剪枝与单点一致 — 验收: `_prune_radius`/网格掩码与 D2 淡出对齐；网格 vs 单点一致性测试通过 (covers: S2 D5; depends: T3)
+- [x] T7: 回归测试更新与全量跑通 — 验收: `tests/regression.py`、`tests/regression_wide.py` 更新语义后 PASS（允许列表中的 PRE-EXISTING 失败注明） (covers: S2 D6; depends: T2, T3, T4, T5, T6)
