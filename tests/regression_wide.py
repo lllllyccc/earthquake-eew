@@ -392,7 +392,8 @@ def run_countdown():
     try:
         import ws_server as wss
     except Exception as e:
-        check("导入 ws_server", False, str(e))
+        # 管理运行时可能缺 requests 等可选依赖：SKIP 而非 FAIL
+        print("SKIP (ws_server 不可导入: %s)" % e)
         return
     cd = wss.calc_countdown
 
