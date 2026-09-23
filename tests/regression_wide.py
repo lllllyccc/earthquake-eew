@@ -218,8 +218,11 @@ def run_zone_boundary():
         lng += 0.01
     switches = sum(1 for i in range(1, len(zones)) if zones[i] != zones[i - 1])
     max_step = max(abs(vals[i] - vals[i - 1]) for i in range(1, len(vals)))
-    check("穿越边界仅一次且无跳变", switches == 1 and max_step <= 0.25,
+    # D1: 衰减分区按震中选取，目标点跨边界不切换分区；I 仍随距离平滑变化
+    check("目标跨边界不切换衰减分区且无跳变", switches == 0 and max_step <= 0.25,
           "switch=%d maxΔI=%.3f" % (switches, max_step))
+    check("目标点区输出=震中区", all(z == ie.zone_for(30.0, 99.0) for z in zones),
+          "zone=%s epi=%s" % (zones[0], ie.zone_for(30.0, 99.0)))
     _, bw_a, _ = ie._zone_blend_params(30.0, 99.31)
     _, bw_b, _ = ie._zone_blend_params(30.0, 99.34)
     far_w, _far_n = ie._zone_blend_params(30.0, 102.0)[1], None
@@ -492,21 +495,34 @@ def run_nl_sigma_regional():
 
 def run_directionality():
     print("\n--- M. 方向性振幅调制 (A4) ---")
+    # D4: 默认关闭 cos² 对称调制（非物理）；F_dir=1, σ_dir=0
     f1, s1 = ie.directionality_factor(0.0, 0.0, 8.0)
     f2, s2 = ie.directionality_factor(0.0, 90.0, 8.0)
     f3, s3 = ie.directionality_factor(0.0, 0.0, 6.0)
-    check("M8 沿走向 F>1", f1 > 1.0, "F=%.4f" % f1)
+    check("默认关闭方向性 F=1", abs(f1 - 1.0) < 1e-9 and ie.DIRECTIONALITY_ENABLED is False,
+          "F=%.4f enabled=%s" % (f1, ie.DIRECTIONALITY_ENABLED))
     check("M8 垂直走向 F=1", abs(f2 - 1.0) < 1e-9, "F=%.4f" % f2)
     check("M6 无方向性 F=1", abs(f3 - 1.0) < 1e-9, "F=%.4f" % f3)
     r_along = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 31.5, 104.0, vs30=445,
                                      event_time=1210576081)
     r_perp = ie.estimate_intensity(8.0, 31.0, 103.4, 14, 30.5, 104.0, vs30=445,
                                     event_time=1210576081)
+    # 沿走向抬升来自 κ 包络线源几何，不依赖 cos² 调制
     check("走向前方烈度 >= 垂直方向", r_along["intensity"] >= r_perp["intensity"],
           "along=%.2f perp=%.2f" % (r_along["intensity"], r_perp["intensity"]))
     f4, s4 = ie.directionality_factor(45.0, 45.0, 8.0)
-    check("σ_dir>0 (沿走向)", s4 > 0, "σ_dir=%.4f" % s4)
-    check("σ_dir=0 (垂直)", abs(s2) < 1e-9, "σ_dir=%.4f" % s2)
+    check("默认 σ_dir=0", abs(s4) < 1e-9 and abs(s1) < 1e-9, "σ_dir=%.4f" % s4)
+    # 显式开启时 cos² 路径仍可用（保留 API，供消融）
+    saved = ie.DIRECTIONALITY_ENABLED
+    ie.DIRECTIONALITY_ENABLED = True
+    try:
+        f_on, s_on = ie.directionality_factor(0.0, 0.0, 8.0)
+        f_off, s_off = ie.directionality_factor(0.0, 90.0, 8.0)
+        check("显式开启时沿走向 F>1 且垂直=1", f_on > 1.0 and abs(f_off - 1.0) < 1e-9,
+              "F_along=%.4f F_perp=%.4f" % (f_on, f_off))
+        check("显式开启时 σ_dir>0 (沿走向)", s_on > 0, "σ_dir=%.4f" % s_on)
+    finally:
+        ie.DIRECTIONALITY_ENABLED = saved
 
 
 def main():

@@ -8,16 +8,17 @@
        Y 单位: PGA=cm/s^2, PGV=cm/s；分区: 东部强震区/中强地震区/新疆区/青藏区；
        按震级分段（M<=6.5 / M>6.5），长轴/短轴两组系数。
        官方适用范围 M=4.5~8.0（中强地震区 4.5~7.0）、R=0~200km、基岩场地。
-  2) 远场策略（外推+截断）: R>FAR_FIELD_KM 时继续用同一公式外推衰减；
-       当外推 PGA 低于 PGA_FLOOR_CM_S2 时截断为“无感”(0)。
+  2) 远场策略（外推+连续感知淡出）: R>FAR_FIELD_KM 时继续用同一公式外推衰减；
+       产品模式在 [FADE_I_MIN, NO_FEEL_INTENSITY] 内 smoothstep 淡出到无感(0)，
+       双判据 (PGA/PGV floor) 仅作 far-field 诊断标记 truncated，不再强制置零。
   3) 震源模型双模式（M>=7）: 点源（R=震中距）或线源（R_rup=点到破裂线段最短距离）。
-       破裂长度默认 Wells-Coppersmith(1994): log10(RLD)=0.59*M-2.44；
+       破裂长度默认 Wells-Coppersmith(1994) 地下破裂长度 RLD: log10(RLD)=0.59*M-2.42；
        走向来自区域断层方向库（data/faults.json 可扩展），未命中时回退径向近似
        R_rup = max(0, R - L/2)（保守不漏报）。
   4) 近场饱和: M>=SATURATION_MAG(7.5) 时 PGA clamp 到 1.2g（1176 cm/s²）。
   5) 场地效应: Vs30 -> NEHRP 类 PGA 放大系数（弱震动线性段，对数连续插值）。
   6) 动态剪枝: M<7 圆形剪枝；M>=7 沿破裂走向膨胀矩形剪枝；
-       低于 PRUNE_INTENSITY(1.5) 的点不参与计算并返回 0（无感）。
+       低于 PRUNE_INTENSITY(默认=FADE_I_MIN) 的点不参与计算并返回 0（与感知淡出对齐）。
   7) ML 残差（二期预留）: models/intensity_residual.onnx 存在时用 onnxruntime 修正
        lg(PGA) 残差；文件不存在时残差=0，纯物理预测。
   8) 国标映射: GB/T 17742-2020 附录A
@@ -123,12 +124,12 @@ SIGMA_LG_PGV = 0.271   # GB18306 表注 lg(PGV) 对数标准差
 WEIGHT_M_MIN = float(os.environ.get("EEW_WEIGHT_M_MIN", "6.0"))   # 点源→线源权重起始震级
 WEIGHT_M_MAX = float(os.environ.get("EEW_WEIGHT_M_MAX", "7.5"))   # 完全线源震级
 ENVELOPE_FACTOR = float(os.environ.get("EEW_ENVELOPE_FACTOR", "2.0"))   # 破裂包络因子（最坏情况单向/双向）
-RUPTURE_A = float(os.environ.get("EEW_RUPTURE_A", "-2.44"))              # Wells-Coppersmith(1994):
-RUPTURE_B = float(os.environ.get("EEW_RUPTURE_B", "0.59"))               # log10(RLD)=B*M+A, RLD为地下破裂长度km
+RUPTURE_A = float(os.environ.get("EEW_RUPTURE_A", "-2.42"))              # Wells-Coppersmith(1994) 全类型地下破裂长度 RLD:
+RUPTURE_B = float(os.environ.get("EEW_RUPTURE_B", "0.59"))               # log10(RLD)=B*M+A, km；有限断层几何用 RLD 而非地表 SRL
 ABSORPTION_D = float(os.environ.get("EEW_ABSORPTION_D", "0.0"))          # 高频介质吸收项 -D*Rhyp（默认关）
 PGA_MAX_CM_S2 = float(os.environ.get("EEW_PGA_MAX_CM_S2", "1176"))       # 近场 PGA 物理上限 1.2g
 SATURATION_MAG = float(os.environ.get("EEW_SATURATION_MAG", "7.5"))      # 启用近场饱和的最低震级
-PRUNE_INTENSITY = float(os.environ.get("EEW_PRUNE_INTENSITY", "1.5"))    # 剪枝/无感阈值
+PRUNE_INTENSITY = float(os.environ.get("EEW_PRUNE_INTENSITY", "0.5"))    # 计算剪枝阈值（默认对齐 FADE_I_MIN）
 NO_FEEL_INTENSITY = float(os.environ.get("EEW_NO_FEEL_INTENSITY", "1.5"))# 低于此标记为“无感”
 INTENSITY_FLOOR = float(os.environ.get("EEW_INTENSITY_FLOOR", "0.0"))    # 烈度物理下限（不改策略阈值）
 DEEP_MARK_MIN = float(os.environ.get("EEW_DEEP_MARK_MIN", "30"))          # 深源不确定度标记起点
@@ -159,7 +160,9 @@ AZIMUTH_SAMPLES = int(os.environ.get("EEW_AZIMUTH_SAMPLES", "7"))               
 MECH_MATCH_DIST_KM = float(os.environ.get("EEW_MECH_MATCH_DIST_KM", "50"))       # 机制解更新匹配容差（km）
 MECH_MATCH_TIME_S = float(os.environ.get("EEW_MECH_MATCH_TIME_S", "600"))      # 机制解更新匹配容差（秒，10min）
 MECH_MATCH_MAG = float(os.environ.get("EEW_MECH_MATCH_MAG", "0.5"))          # 机制解更新匹配容差（0.5 级）
-DIRECTIONALITY_ENABLED = os.environ.get("EEW_DIRECTIONALITY_ENABLED", "1") != "0"
+DIRECTIONALITY_ENABLED = os.environ.get("EEW_DIRECTIONALITY_ENABLED", "0") != "0"
+# 感知淡出下限：产品模式在 [FADE_I_MIN, NO_FEEL_INTENSITY] 内 smoothstep 淡出到 0（连续，无截断跳变）
+FADE_I_MIN = float(os.environ.get("EEW_FADE_I_MIN", "0.5"))
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 VS30_BIN = os.environ.get("EEW_VS30_FILE", os.path.join(_BASE_DIR, "data", "vs30_china.bin"))
@@ -182,6 +185,7 @@ _ENGINE_CFG = {
     "SIGMA_MAX": ("SIGMA_MAX", "EEW_SIGMA_MAX"),
     "PRUNE_INTENSITY": ("PRUNE_INTENSITY", "EEW_PRUNE_INTENSITY"),
     "NO_FEEL_INTENSITY": ("NO_FEEL_INTENSITY", "EEW_NO_FEEL_INTENSITY"),
+    "FADE_I_MIN": ("FADE_I_MIN", "EEW_FADE_I_MIN"),
     "INTENSITY_FLOOR": ("INTENSITY_FLOOR", "EEW_INTENSITY_FLOOR"),
     "ZONE_BUFFER_KM": ("ZONE_BUFFER_KM", "EEW_ZONE_BUFFER_KM"),
     "MAG_JUMP_TOLERANCE": ("MAG_JUMP_TOLERANCE", "EEW_MAG_JUMP_TOLERANCE"),
@@ -428,13 +432,14 @@ _gem_faults = None        # GEM 全球活动断层（折线几何）
 _mech_overrides = []      # 已注册的震源机制解（USGS 延迟更新）
 _MECH_LOCK = threading.Lock()
 
-# 破裂长度系数注册表（log10(SRL)=B*M+A，km）：
-# 走滑/逆冲/正断来自 Wells & Coppersmith (1994) 地表破裂长度 SRL；
-# 默认（未知破裂类型）仍用 RUPTURE_A/B 全类型地下破裂长度。
+# 破裂长度系数注册表（log10(RLD)=B*M+A，km）——有限断层几何用**地下破裂长度 RLD**：
+# Wells & Coppersmith (1994) 表2 RLD：走滑/逆冲/正断分类型式；
+# 未知破裂类型用默认 RUPTURE_A/B 全类型 RLD。俯冲带系数未核实原文前占位不启用。
+# 注：WC94 未标定到 M9，超大震需封顶（见 rupture_length_km）。
 RUPTURE_COEFS = {
-    "strike_slip": {"A": -3.55, "B": 0.74},
-    "reverse": {"A": -1.05, "B": 0.43},
-    "normal": {"A": -2.04, "B": 0.50},
+    "strike_slip": {"A": -2.57, "B": 0.62},
+    "reverse": {"A": -0.76, "B": 0.45},
+    "normal": {"A": -1.14, "B": 0.50},
     # Blaser et al. (2010) 俯冲带系数尚未核实原文，暂占位不启用
     "subduction_interface": None,
     "subduction_intraslab": None,
@@ -652,15 +657,17 @@ def _rupture_class(slip_type):
 
 
 def rupture_length_km(mag, slip_type=None):
-    """由震级估计破裂长度（km）。
-    - 已知破裂类型：Wells & Coppersmith (1994) 对应 SRL 系数（走滑/逆冲/正断）；
-    - 未知类型：默认全类型地下破裂长度（RUPTURE_A/B）。"""
+    """由震级估计地下破裂长度 RLD（km）——有限断层/R_rup 几何用。
+    - 已知破裂类型：Wells & Coppersmith (1994) 表2 对应 RLD 系数（走滑/逆冲/正断）；
+    - 未知类型：默认全类型 RLD（RUPTURE_A/B）。
+    WC94 未标定到 M9，对 M>8.5 在 800 km 封顶防外推爆炸。"""
     m = float(mag)
     cls = _rupture_class(slip_type)
     coef = RUPTURE_COEFS.get(cls) if cls else None
+    # WC94 未标定到 M9，分类型 RLD 大震外推可达数百 km；封顶 400 km 抑制包络爆炸
     if coef:
-        return 10.0 ** (coef["B"] * m + coef["A"])
-    return 10.0 ** (RUPTURE_B * m + RUPTURE_A)
+        return min(10.0 ** (coef["B"] * m + coef["A"]), 400.0)
+    return min(10.0 ** (RUPTURE_B * m + RUPTURE_A), 400.0)
 
 
 def envelope_factor(mag):
@@ -1196,6 +1203,39 @@ def _site_nonlinear_factor_vec(rock_arr, vs30s, pgv=False):
 
 
 # ==================== GB/T 17742-2020 仪器烈度 ====================
+def perception_fade(i_syn, fade_min=None, fade_max=None):
+    """产品层感知淡出：I_syn 在 [a,b] 内 smoothstep 淡出到 0。
+    a=fade_min 或 FADE_I_MIN；b=fade_max 或 NO_FEEL_INTENSITY。学术路径不调用。"""
+    a = FADE_I_MIN if fade_min is None else float(fade_min)
+    b = NO_FEEL_INTENSITY if fade_max is None else float(fade_max)
+    if a > b:
+        a, b = b, a
+    if i_syn <= a:
+        return 0.0
+    if i_syn >= b:
+        return float(i_syn)
+    t = (i_syn - a) / (b - a)
+    w = t * t * (3.0 - 2.0 * t)
+    return w * float(i_syn)
+
+
+def _perception_fade_vec(i_syn, fade_min=None, fade_max=None):
+    """perception_fade 的 numpy 向量化版本。"""
+    a = FADE_I_MIN if fade_min is None else float(fade_min)
+    b = NO_FEEL_INTENSITY if fade_max is None else float(fade_max)
+    if a > b:
+        a, b = b, a
+    i_syn = np.asarray(i_syn, dtype=np.float64)
+    out = np.where(i_syn >= b, i_syn, 0.0)
+    mid = (i_syn > a) & (i_syn < b)
+    if np.any(mid):
+        t = (i_syn[mid] - a) / (b - a)
+        w = t * t * (3.0 - 2.0 * t)
+        out = out.copy()
+        out[mid] = w * i_syn[mid]
+    return out
+
+
 def gb17742_intensity(pga_cms2, pgv_cms):
     """PGA[cm/s^2]、PGV[cm/s] -> 仪器烈度 (0~12)"""
     pga = max(pga_cms2 / 100.0, 1e-9)  # m/s^2
@@ -1715,10 +1755,10 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
 
     # 分区（含边界缓冲混合）与 Vs30（分级回退）
     if zone:
-        zone_used = zone_for(target_lat, target_lng, override=zone)
+        zone_used = zone_for(eq_lat, eq_lng, override=zone)
         zone_blend, zone_neighbor = 1.0, None
     else:
-        zone_used, zone_blend, zone_neighbor = _zone_blend_params(target_lat, target_lng)
+        zone_used, zone_blend, zone_neighbor = _zone_blend_params(eq_lat, eq_lng)
     if vs30:
         vs30_used = float(vs30)
         vs30_source = "user_override"
@@ -1927,12 +1967,14 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
         pga = max(1e-6, pga * (10 ** ml_res))
 
     far_field = r_used > FAR_FIELD_KM
+    # 诊断标记：双判据仅作 far-field 弱动诊断，不再强制 I=0（连续感知淡出见 perception_fade）
     truncated = far_field and pga < PGA_FLOOR_CM_S2 and pgv < PGV_FLOOR_CM_S
     pga_phys, pgv_phys = pga, pgv
-    if truncated and not academic:
-        pga = pgv = 0.0
+    # 远场双判据仅作诊断标记，不再强制置零（连续感知淡出见 perception_fade）
 
     intensity, ia, iv = gb17742_intensity(pga, pgv)
+    if not academic:
+        intensity = perception_fade(intensity)
     # 学术烈度：保留物理外推值（不置零），无感按国标仪器烈度下限 1.0
     intensity_academic, ia_ac, iv_ac = gb17742_intensity(pga_phys, pgv_phys)
     intensity_academic = max(1.0, intensity_academic)
@@ -2114,14 +2156,13 @@ def calculate_intensity(mag, distance, depth=0):
     pgv = pgv_rock * amp
     if float(mag) >= SATURATION_MAG:
         pga = min(pga, PGA_MAX_CM_S2)
-    if distance > FAR_FIELD_KM and pga < PGA_FLOOR_CM_S2:
-        pga = pgv = 0.0
     intensity, _, _ = gb17742_intensity(pga, pgv)
-    return max(INTENSITY_FLOOR, min(12.0, intensity))
+    return max(INTENSITY_FLOOR, min(12.0, perception_fade(intensity)))
 
 
 def _prune_radius(mag, eq_lat, eq_lng, depth):
-    """剪枝半径（km）：该半径处烈度衰减到 PRUNE_INTENSITY 以下。
+    """剪枝半径（km）：该半径处合成烈度衰减到 FADE_I_MIN（感知淡出起点）以下。
+    与 perception_fade 对齐，保证网格剪枝边界与单点连续输出一致。
     用震中所在分区 + 默认 Vs30 保守估算（只用于界定计算范围，不影响结果）。"""
     zone = zone_for(eq_lat, eq_lng)
     m = float(mag)
@@ -2132,8 +2173,10 @@ def _prune_radius(mag, eq_lat, eq_lng, depth):
             rhyp = math.sqrt(r * r + depth * depth)
             pga_rock *= 10.0 ** (-ABSORPTION_D * rhyp)
             pgv_rock *= 10.0 ** (-ABSORPTION_D * rhyp)
-        pga = pga_rock * site_factor(DEFAULT_VS30)
-        pgv = pgv_rock * site_factor(DEFAULT_VS30)
+        # 用软土放大估算剪枝半径（比默认基岩更保守），避免软土远场被误剪
+        amp = site_factor(200.0)
+        pga = pga_rock * amp
+        pgv = pgv_rock * amp
         if m >= SATURATION_MAG:
             pga = min(pga, PGA_MAX_CM_S2)
         intensity, _, _ = gb17742_intensity(pga, pgv)
@@ -2148,7 +2191,7 @@ def _prune_radius(mag, eq_lat, eq_lng, depth):
             lo = mid
         else:
             hi = mid
-    return lo
+    return lo * 1.15
 
 
 def prune_bounds(mag, eq_lat, eq_lng, depth, pad_deg=0.3, event_time=None):
@@ -2257,42 +2300,20 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
     rmax = _prune_radius(m, eq_lat, eq_lng, float(depth))
     active = r_used <= rmax
 
-    # 分区（向量化射线法，默认中强地震区）；显式传入 zone 时全网格采用该分区，
-    # 与单点 estimate_intensity 的 override 语义一致（非法分区名直接报错），且跳过边界混合
+    # 分区（D1）：衰减系数按**震中**构造区选取，全网格统一；目标点只做 Vs30 场地放大。
+    # 震中落在分区边界缓冲带时，对两套系数按震中到边界距离做对数域 smoothstep 混合。
     blend_w = np.ones(dist.shape, dtype=np.float32)
     blend_neigh = np.zeros(dist.shape, dtype=np.int8)
     if zone:
         if zone not in _COEF:
             raise ValueError("未知分区: %r（可选: %s）" % (zone, "/".join(_COEF)))
-        zone_idx = np.full(dist.shape, zone, dtype="U16")
+        zone_src = zone
     else:
-        zone_idx = np.full(dist.shape, ZONE_MODERATE, dtype="U8")
-        for name, polys in _zone_polys_list():
-            mask = np.zeros(dist.shape, dtype=bool)
-            for poly in polys:
-                mask |= _pip_vectorized(flat_lats, flat_lngs, poly)
-            zone_idx[mask] = name
-
-    # 分区边界缓冲混合权重（0.1° 网格，lazy 构建；显式指定分区时跳过）
-    if zone is None:
-        gb = _build_zone_blend()
-        if gb is not None:
-            bcodes, bdist, bneigh, blats, blngs = gb
-            _dlat = blats[1] - blats[0]
-            brows = np.rint((flat_lats - blats[0]) / _dlat).astype(np.int64)
-            bcols = np.rint((flat_lngs - blngs[0]) / _dlat).astype(np.int64)
-            bok = (brows >= 0) & (brows < bcodes.shape[0]) & (bcols >= 0) & (bcols < bcodes.shape[1])
-            bd = np.full(dist.shape, np.inf, dtype=np.float32)
-            bn = np.zeros(dist.shape, dtype=np.int8)
-            bc = np.full(dist.shape, -1, dtype=np.int8)
-            bd[bok] = bdist[brows[bok], bcols[bok]]
-            bn[bok] = bneigh[brows[bok], bcols[bok]]
-            bc[bok] = bcodes[brows[bok], bcols[bok]]
-            sel = bok & (bd < ZONE_BUFFER_KM) & (bn != bc)
-            if sel.any():
-                t = np.clip(bd[sel] / ZONE_BUFFER_KM, 0.0, 1.0)
-                blend_w[sel] = 0.5 + 0.5 * (3.0 * t * t - 2.0 * t * t * t)
-                blend_neigh[sel] = bn[sel]
+        zone_src, eq_blend, eq_neigh = _zone_blend_params(eq_lat, eq_lng)
+    zone_idx = np.full(dist.shape, zone_src, dtype="U16")
+    if zone is None and eq_blend < 1.0 and eq_neigh:
+        blend_w[:] = float(eq_blend)
+        blend_neigh[:] = _ZONE_CODES[eq_neigh]
 
     # Vs30（可传自定义网格，否则查全局网格；无 numpy 数据时用默认值）
     if vs30_grid is not None:
@@ -2533,16 +2554,18 @@ def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0,
             pga = np.minimum(pga, PGA_MAX_CM_S2)
     far = r_used_km > FAR_FIELD_KM
     trunc = far & (pga < PGA_FLOOR_CM_S2) & (pgv < PGV_FLOOR_CM_S)
-    if not academic:
-        pga[trunc] = 0.0
-        pgv[trunc] = 0.0
+    # truncated 仅诊断；产品输出由 perception_fade 连续淡出，不再硬置零
     pga_si = np.maximum(pga / 100.0, 1e-9)
     pgv_si = np.maximum(pgv / 100.0, 1e-9)
     ia = 3.17 * np.log10(pga_si) + 6.59
     iv = 3.00 * np.log10(pgv_si) + 9.77
     diff_ok = np.abs(ia - iv) <= 1.0
     intensity = np.where(diff_ok, (ia + iv) / 2.0, np.maximum(ia, iv))
-    return np.clip(intensity, 1.0 if academic else INTENSITY_FLOOR, 12.0)
+    intensity = np.clip(intensity, 1.0 if academic else INTENSITY_FLOOR, 12.0)
+    if not academic:
+        intensity = _perception_fade_vec(intensity)
+        intensity = np.clip(intensity, INTENSITY_FLOOR, 12.0)
+    return intensity
 
 
 def _grid_intensity_py(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2, res_km, zone,
