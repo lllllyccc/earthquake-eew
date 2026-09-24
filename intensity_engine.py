@@ -105,10 +105,10 @@ MECH_CONFLICT_DEG = float(os.environ.get("EEW_MECH_CONFLICT_DEG", "30"))  # 机�
 # γ 随 Vs30 对数插值（越软越强折减）；PGV 折减约为 PGA 的一半（速度型非线性弱于加速度型）。
 # 模式 shadow=仅影子输出不改主链路（默认，用于数据积累）；apply=作用于主链路；off=关闭
 SITE_NL_MODE = os.environ.get("EEW_SITE_NL_MODE", "shadow")
-SITE_NL_C = float(os.environ.get("EEW_SITE_NL_C", "80.0"))     # 折减参考幅值 cm/s²（PGA 口径）
+SITE_NL_C = float(os.environ.get("EEW_SITE_NL_C", "40.0"))     # J-SHIS 拟合（n=106770）
 SITE_NL_C_PGV = float(os.environ.get("EEW_SITE_NL_C_PGV", "30.0"))  # PGV 口径参考幅值 cm/s
 SITE_NL_GAMMA_VS = [100.0, 200.0, 500.0, 760.0, 1500.0]
-SITE_NL_GAMMA = [0.16, 0.13, 0.05, 0.02, 0.01]
+SITE_NL_GAMMA = [0.20, 0.20, 0.10, 0.02, 0.02]
 SITE_NL_GAMMA_PGV_RATIO = 0.5
 # ---- 区域 GMPE 适配层（数据驱动拟合，默认关闭）----
 # data/gmpe_regional.json 由 tools/fit_regional_gmpe.py 基于台站对照库拟合生成
@@ -2677,7 +2677,7 @@ def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0,
     pga = pga_rock_pre * amp
     pgv = pgv_rock_pre * amp_v
     # 场地非线性折减（A2）：与单点路径同序同输入（amp 后、饱和前；岩石参考含 pgv_corr）
-    if SITE_NL_MODE != "off":
+    if SITE_NL_MODE == "apply":
         pga *= _site_nonlinear_factor_vec(pga_rock_pre, vs30s)
         pgv *= _site_nonlinear_factor_vec(pgv_rock_pre, vs30s, pgv=True)
     # 近场 PGA 物理饱和
