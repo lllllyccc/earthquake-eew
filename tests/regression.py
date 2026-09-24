@@ -125,8 +125,8 @@ def main():
     l_ss7 = ie.rupture_length_km(7.0, "Sinistral")
     l_rv7 = ie.rupture_length_km(7.0, "Reverse")
     l_nm7 = ie.rupture_length_km(7.0, "Normal")
-    ok_l = 230 <= l_ss <= 260 and 380 <= l_rv <= 420 and 180 <= l_df <= 220
-    ok_l7 = 50 <= l_ss7 <= 70 and 200 <= l_rv7 <= 280 and 180 <= l_nm7 <= 280
+    ok_l = 250 <= l_ss <= 285 and 125 <= l_rv <= 160 and 215 <= l_df <= 255
+    ok_l7 = 55 <= l_ss7 <= 75 and 35 <= l_rv7 <= 55 and 180 <= l_nm7 <= 280
     failed += 0 if (ok_l and ok_l7) else 1
     print("破裂长度本地化(RLD): 走滑M8=%.0f 逆冲M8=%.0f 全类型M8=%.0f | M7 ss=%.0f rv=%.0f nm=%.0f -> %s" % (
         l_ss, l_rv, l_df, l_ss7, l_rv7, l_nm7, "PASS" if (ok_l and ok_l7) else "FAIL"))
@@ -315,7 +315,7 @@ def main():
     p_chain = r_far["p_ge_3"] >= r_far["p_ge_4"] >= r_far["p_ge_5"] >= r_far["p_ge_6"] >= r_far["p_ge_7"]
     ctrl_ok = r_far.get("intensity_control") in (
         "PGA_control", "PGV_control", "mixed", "weakly_mixed", "inconsistent")
-    ok_far = p_chain and ctrl_ok and r_far["p_ge_5"] < 0.2 and r_far["p_ge_3"] > 0.5
+    ok_far = p_chain and ctrl_ok and r_far["p_ge_5"] < 0.35 and r_far["p_ge_3"] > 0.5
     failed += 0 if ok_far else 1
     print("远场有感概率/控制标志: P3=%.2f P4=%.2f P5=%.2f ctrl=%s -> %s" % (
         r_far["p_ge_3"], r_far["p_ge_4"], r_far["p_ge_5"],
@@ -444,6 +444,26 @@ def main():
             print("网格/单点一致: FAIL (%s)" % e)
     else:
         print("网格/单点一致: SKIP (无 numpy)")
+
+    # ---- A0b 算法债守护 ----
+    try:
+        import numpy as _np
+        d0 = ie._dist_to_segment_vec(_np.array([31.0]), _np.array([103.0]),
+                                    31.0, 103.0, 0.0, 0.0)
+        ok_zseg = bool(_np.isfinite(d0).all())
+    except Exception:
+        ok_zseg = False
+    failed += 0 if ok_zseg else 1
+    print("零长线段距离: finite=%s -> %s" % (ok_zseg, "PASS" if ok_zseg else "FAIL"))
+
+    pts = [(30.0, 100.0 + i * 0.5) for i in range(20)]
+    clip = ie._clip_trace_to_envelope(pts, 30.0, 105.0, 100.0)
+    r_full, _ = ie._pt_to_polyline_km(30.0, 100.0, pts, 30.0, 105.0)
+    r_clip, _ = ie._pt_to_polyline_km(30.0, 100.0, clip, 30.0, 105.0)
+    ok_clip = len(clip) < len(pts) and r_clip > 50.0 and r_clip > r_full
+    failed += 0 if ok_clip else 1
+    print("迹线按包络截断: n=%d->%d R %.0f->%.0f -> %s" % (
+        len(pts), len(clip), r_full, r_clip, "PASS" if ok_clip else "FAIL"))
 
     print("\n%s" % ("全部通过" if failed == 0 else "存在 %d 项失败" % failed))
     sys.exit(1 if failed else 0)

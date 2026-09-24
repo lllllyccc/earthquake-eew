@@ -312,7 +312,7 @@ ZONE_POLYGONS = {
         [(109.0, 18.0), (108.5, 18.6), (109.0, 19.5), (110.5, 20.2),
          (112.5, 20.5), (114.5, 21.0), (116.0, 21.5), (117.5, 22.0),
          (119.0, 22.5), (120.0, 23.5), (121.0, 25.0), (121.5, 26.5),
-         (121.0, 26.5), (120.0, 25.5), (118.5, 24.5), (117.0, 24.0),
+         (120.5, 26.0), (119.5, 25.0), (118.5, 24.5), (117.0, 24.0),
          (115.5, 23.5), (114.0, 23.5), (112.0, 23.2), (110.5, 22.5),
          (109.5, 21.8), (108.8, 21.0), (109.0, 20.5), (109.0, 18.0)],
     ],
@@ -558,16 +558,18 @@ def strike_for(lat, lng):
 
 
 def _pt_to_polyline_km(lat, lng, pts, eq_lat, eq_lng):
-    """点到折线的最小距离（km）；同时返回最近线段的局地走向（°北偏东）。"""
+    """点到折线的最小距离（km）；同时返回最近线段的局地走向（°北偏东）。
+    逐线段用中点纬度做局部等距投影，避免长迹线单点 kx 误差。"""
     lat0, lng0 = eq_lat, eq_lng
-    kx = 111.32 * math.cos(math.radians(lat0))
-    ex, ey = (lng - lng0) * kx, (lat - lat0) * 111.32
+    ex_raw, ey_raw = (lng - lng0), (lat - lat0)
     best = float("inf")
     best_strike = None
     for i in range(len(pts) - 1):
         (la1, ln1), (la2, ln2) = pts[i], pts[i + 1]
+        kx = 111.32 * math.cos(math.radians(0.5 * (la1 + la2)))
         ax, ay = (ln1 - lng0) * kx, (la1 - lat0) * 111.32
         bx, by = (ln2 - lng0) * kx, (la2 - lat0) * 111.32
+        ex, ey = ex_raw * kx, ey_raw * 111.32
         dx, dy = bx - ax, by - ay
         denom = dx * dx + dy * dy
         if denom > 0:
@@ -656,18 +658,56 @@ def _rupture_class(slip_type):
     return None
 
 
-def rupture_length_km(mag, slip_type=None):
-    """由震级估计地下破裂长度 RLD（km）——有限断层/R_rup 几何用。
-    - 已知破裂类型：Wells & Coppersmith (1994) 表2 对应 RLD 系数（走滑/逆冲/正断）；
-    - 未知类型：默认全类型 RLD（RUPTURE_A/B）。
-    WC94 未标定到 M9，对 M>8.5 在 800 km 封顶防外推爆炸。"""
+# Cheng et al. (2020) SRL 91:248-261 大陆 RLD（log10(RLD)=a+b*Mw, km）
+# 走滑双线性（Mw=6.7）+ 东西分界 105°E；逆冲用文中 Bls10 大陆逆冲式
+# 注：原文西/东支截距在 Mw=6.7 与小震支不连续（36→41/40 km）。此处保持斜率、
+# 将截距重锚到小震支在 6.7 的值，保证破裂长度随震级连续（EEW 刚性约束）。
+CHENG_RLD = {
+    "ss_small": (-2.26, 0.57),
+    "ss_west": (-3.00, 0.68),   # 原文 -2.94，重锚连续
+    "ss_east": (-0.65, 0.33),   # 基文 -0.61，重锚连续
+    "ss_all": (-2.45, 0.61),
+    "all": (-2.67, 0.63),
+    "reverse": (-2.17, 0.54),
+    "normal": (-1.14, 0.50),
+}
+CHENG_EW_LON = 105.0
+CHENG_SS_BREAK_M = 6.7
+RUPTURE_RELATION = os.environ.get("EEW_RUPTURE_RELATION", "cheng2020")  # cheng2020|wc94
+
+
+def _cheng_rld_km(mag, slip_type=None, lon=None):
     m = float(mag)
     cls = _rupture_class(slip_type)
-    coef = RUPTURE_COEFS.get(cls) if cls else None
-    # WC94 未标定到 M9，分类型 RLD 大震外推可达数百 km；封顶 400 km 抑制包络爆炸
-    if coef:
-        return min(10.0 ** (coef["B"] * m + coef["A"]), 400.0)
-    return min(10.0 ** (RUPTURE_B * m + RUPTURE_A), 400.0)
+    if cls == "strike_slip":
+        if m < CHENG_SS_BREAK_M:
+            a, b = CHENG_RLD["ss_small"]
+        elif lon is not None and float(lon) >= CHENG_EW_LON:
+            a, b = CHENG_RLD["ss_east"]
+        elif lon is not None:
+            a, b = CHENG_RLD["ss_west"]
+        else:
+            a, b = CHENG_RLD["ss_all"]
+    elif cls in ("reverse", "subduction_interface"):
+        a, b = CHENG_RLD["reverse"]
+    elif cls == "normal":
+        a, b = CHENG_RLD["normal"]
+    else:
+        a, b = CHENG_RLD["all"]
+    return 10.0 ** (a + b * m)
+
+
+def rupture_length_km(mag, slip_type=None, lon=None):
+    """地下破裂长度 RLD（km）。默认 Cheng et al. (2020) 中国大陆关系；
+    EEW_RUPTURE_RELATION=wc94 时用 WC94 RLD。M 外推封顶 400 km。"""
+    m = float(mag)
+    if RUPTURE_RELATION == "wc94":
+        cls = _rupture_class(slip_type)
+        coef = RUPTURE_COEFS.get(cls) if cls else None
+        if coef:
+            return min(10.0 ** (coef["B"] * m + coef["A"]), 400.0)
+        return min(10.0 ** (RUPTURE_B * m + RUPTURE_A), 400.0)
+    return min(_cheng_rld_km(m, slip_type, lon), 400.0)
 
 
 def envelope_factor(mag):
@@ -873,7 +913,7 @@ def dist_to_segment_km(lat, lng, eq_lat, eq_lng, length_km, strike):
 
 
 def _dist_to_segment_vec(lats, lngs, eq_lat, eq_lng, length_km, strike):
-    """向量化点到线段距离（numpy），供网格批处理。"""
+    """向量化点到线段距离（numpy），供网格批处理。零长线段退化为点距。"""
     a, b = _seg_endpoints(eq_lat, eq_lng, length_km / 2.0, strike)
     lat0, lng0 = eq_lat, eq_lng
     kx = 111.32 * math.cos(math.radians(lat0))
@@ -883,6 +923,8 @@ def _dist_to_segment_vec(lats, lngs, eq_lat, eq_lng, length_km, strike):
     py = (lats - lat0) * 111.32
     dx, dy = bx - ax, by - ay
     denom = dx * dx + dy * dy
+    if denom <= 0.0:
+        return np.hypot(px - ax, py - ay)
     t = np.clip(((px - ax) * dx + (py - ay) * dy) / denom, 0.0, 1.0)
     cx = ax + t * dx
     cy = ay + t * dy
@@ -919,16 +961,17 @@ def _radial_rup_vec(lats, lngs, eq_lat, eq_lng, dist, envelope, strike0=None):
 
 
 def _polyline_dist_vec(lats, lngs, pts, eq_lat, eq_lng):
-    """网格点到折线的最小距离（numpy 向量化，按线段展开）。"""
+    """网格点到折线的最小距离（numpy 向量化，按线段展开；逐段中点纬度投影）。"""
     lat0, lng0 = eq_lat, eq_lng
-    kx = 111.32 * math.cos(math.radians(lat0))
-    px = (lngs - lng0) * kx
     py = (lats - lat0) * 111.32
+    lng_off = lngs - lng0
     best = np.full(lats.shape, np.inf)
     for i in range(len(pts) - 1):
         (la1, ln1), (la2, ln2) = pts[i], pts[i + 1]
+        kx = 111.32 * math.cos(math.radians(0.5 * (la1 + la2)))
         ax, ay = (ln1 - lng0) * kx, (la1 - lat0) * 111.32
         bx, by = (ln2 - lng0) * kx, (la2 - lat0) * 111.32
+        px = lng_off * kx
         dx, dy = bx - ax, by - ay
         denom = dx * dx + dy * dy
         if denom <= 0:
@@ -940,20 +983,92 @@ def _polyline_dist_vec(lats, lngs, pts, eq_lat, eq_lng):
     return best
 
 
+def _clip_trace_to_envelope(pts, eq_lat, eq_lng, envelope_km):
+    """将断层迹线裁剪为以「震中最近点」为中心、总长约 envelope_km 的破裂段。
+    避免 GEM 长迹线未参与破裂的远端把 R_rup 拉到 0（小震贴长断层会严重高估烈度）。"""
+    if not pts or len(pts) < 2 or envelope_km <= 0:
+        return pts
+    # 折线累计弧长（km，逐段中点纬度投影）
+    seg_len = []
+    cum = [0.0]
+    for i in range(len(pts) - 1):
+        (la1, ln1), (la2, ln2) = pts[i], pts[i + 1]
+        kx = 111.32 * math.cos(math.radians(0.5 * (la1 + la2)))
+        dx = (ln2 - ln1) * kx
+        dy = (la2 - la1) * 111.32
+        seg_len.append(math.hypot(dx, dy))
+        cum.append(cum[-1] + seg_len[-1])
+    total = cum[-1]
+    if total <= 0:
+        return pts[:2]
+    # 找震中在折线上投影的最近点弧长位置 s0
+    lat0, lng0 = eq_lat, eq_lng
+    best_s, best_d = 0.0, float("inf")
+    for i in range(len(pts) - 1):
+        (la1, ln1), (la2, ln2) = pts[i], pts[i + 1]
+        kx = 111.32 * math.cos(math.radians(0.5 * (la1 + la2)))
+        ax, ay = (ln1 - lng0) * kx, (la1 - lat0) * 111.32
+        bx, by = (ln2 - lng0) * kx, (la2 - lat0) * 111.32
+        px, py = 0.0, 0.0  # 震中为原点
+        dx, dy = bx - ax, by - ay
+        denom = dx * dx + dy * dy
+        if denom <= 0:
+            t, d = 0.0, math.hypot(px - ax, py - ay)
+        else:
+            t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / denom))
+            d = math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+        if d < best_d:
+            best_d = d
+            best_s = cum[i] + t * seg_len[i]
+    half = envelope_km / 2.0
+    s_lo, s_hi = max(0.0, best_s - half), min(total, best_s + half)
+    if s_hi - s_lo < 1.0:
+        return [pts[0], pts[-1]] if total < 1.0 else pts[:2]
+
+    def _pt_at(s):
+        # 二分找 s 所在段并插值
+        lo, hi = 0, len(cum) - 1
+        while lo < hi - 1:
+            mid = (lo + hi) // 2
+            if cum[mid] <= s:
+                lo = mid
+            else:
+                hi = mid
+        i = lo
+        seg = seg_len[i] if i < len(seg_len) else 0.0
+        t = 0.0 if seg <= 0 else (s - cum[i]) / seg
+        t = max(0.0, min(1.0, t))
+        (la1, ln1), (la2, ln2) = pts[i], pts[i + 1]
+        return (la1 + t * (la2 - la1), ln1 + t * (ln2 - ln1))
+
+    out = [_pt_at(s_lo)]
+    for i in range(len(cum)):
+        if s_lo < cum[i] < s_hi:
+            out.append(pts[i])
+    out.append(_pt_at(s_hi))
+    # 去重相邻近重复点
+    dedup = [out[0]]
+    for p in out[1:]:
+        if abs(p[0] - dedup[-1][0]) > 1e-9 or abs(p[1] - dedup[-1][1]) > 1e-9:
+            dedup.append(p)
+    return dedup if len(dedup) >= 2 else pts[:2]
+
+
 def _fault_rup_km(lat, lng, eq_lat, eq_lng, cands, envelope):
     """概率加权 R_rup（soft-min，单点）：
-    每个候选取 min(到真实断层折线距离, 到震中包络线段距离)，
-    再按候选概率做 p-范数软化取小——接近物理意义的“最近破裂距离”，
-    同时保留多候选的平滑过渡（不硬取最近）。"""
+    每个候选取「截断后迹线距」（无迹线时用包络线段距），
+    再按候选概率做 p-范数软化取小——接近物理意义的“最近破裂距离”。"""
     p = max(1.0, FAULT_RUP_POWER)
     total = 0.0
     for c in cands:
         r_env = dist_to_segment_km(lat, lng, eq_lat, eq_lng, envelope, c["strike"])
         tr = c.get("trace")
-        r_trace = float("inf")
         if tr:
-            r_trace, _st = _pt_to_polyline_km(lat, lng, tr, eq_lat, eq_lng)
-        r_i = min(r_env, r_trace)
+            tr_clip = _clip_trace_to_envelope(tr, eq_lat, eq_lng, envelope)
+            r_trace, _st = _pt_to_polyline_km(lat, lng, tr_clip, eq_lat, eq_lng)
+            r_i = min(r_env, r_trace)
+        else:
+            r_i = r_env
         if r_i <= 0.0:
             return 0.0
         total += c["prob"] * (r_i ** (-p))
@@ -968,10 +1083,11 @@ def _fault_rup_vec(lats, lngs, eq_lat, eq_lng, cands, envelope):
         r_env = _dist_to_segment_vec(lats, lngs, eq_lat, eq_lng, envelope, c["strike"])
         tr = c.get("trace")
         if tr:
-            r_trace = _polyline_dist_vec(lats, lngs, tr, eq_lat, eq_lng)
+            tr_clip = _clip_trace_to_envelope(tr, eq_lat, eq_lng, envelope)
+            r_trace = _polyline_dist_vec(lats, lngs, tr_clip, eq_lat, eq_lng)
+            r_i = np.minimum(r_env, r_trace)
         else:
-            r_trace = r_env
-        r_i = np.minimum(r_env, r_trace)
+            r_i = r_env
         r_i = np.maximum(r_i, 1e-9)
         total = total + c["prob"] * (r_i ** (-p))
     return total ** (-1.0 / p)
@@ -1792,7 +1908,7 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
         fault_candidates = cands
         top = cands[0] if cands else None
         slip_type = top.get("slip_type") if top else None
-        rupture = rupture_length_km(m, slip_type=slip_type)
+        rupture = rupture_length_km(m, slip_type=slip_type, lon=eq_lng)
         kappa = envelope_factor(m)
         envelope = rupture * kappa   # 包络 = κ(M) 倍破裂长度（覆盖单向/双向最坏情况）
         if cands:
@@ -1816,11 +1932,13 @@ def estimate_intensity(mag, eq_lat, eq_lng, depth, target_lat, target_lng,
                                            envelope, c["strike"])
                 tr = c.get("trace")
                 if tr:
-                    r_trace, _st = _pt_to_polyline_km(target_lat, target_lng, tr,
+                    tr_clip = _clip_trace_to_envelope(tr, eq_lat, eq_lng, envelope)
+                    r_trace, _st = _pt_to_polyline_km(target_lat, target_lng, tr_clip,
                                                       eq_lat, eq_lng)
+                    # 包络段与截断迹线是同一破裂的两种几何模型：取紧（偏保守），但两者均有界
+                    r_cands.append(min(r_env, r_trace))
                 else:
-                    r_trace = float("inf")
-                r_cands.append(min(r_env, r_trace))
+                    r_cands.append(r_env)
             cand_r_list = [w * ri + (1.0 - w) * r_pt for ri in r_cands]
         else:
             strike0 = _nearest_fault_strike(eq_lat, eq_lng)
@@ -2207,7 +2325,7 @@ def prune_bounds(mag, eq_lat, eq_lng, depth, pad_deg=0.3, event_time=None):
         cands = candidates_for(eq_lat, eq_lng, time_epoch=event_time, mag=m)
         top = cands[0] if cands else None
         slip_type = top.get("slip_type") if top else None
-        rupture = rupture_length_km(m, slip_type=slip_type)
+        rupture = rupture_length_km(m, slip_type=slip_type, lon=eq_lng)
         envelope = rupture * envelope_factor(m)
         strike = _weighted_strike(cands) if cands else None
         if strike is not None:
@@ -2271,7 +2389,7 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
             :int(FAULT_CANDIDATE_MAX_GRID)]
         top = cands[0] if cands else None
         slip_type = top.get("slip_type") if top else None
-        rupture = rupture_length_km(m, slip_type=slip_type)
+        rupture = rupture_length_km(m, slip_type=slip_type, lon=eq_lng)
         envelope = rupture * envelope_factor(m)
         if cands:
             tot = sum(c["prob"] for c in cands)
@@ -2280,8 +2398,12 @@ def grid_intensity(mag, eq_lat, eq_lng, depth, lat1, lng1, lat2, lng2,
                 r_env = _dist_to_segment_vec(flat_lats, flat_lngs, eq_lat, eq_lng,
                                              envelope, c["strike"])
                 tr = c.get("trace")
-                r_trace = _polyline_dist_vec(flat_lats, flat_lngs, tr, eq_lat, eq_lng) if tr else r_env
-                r_i = np.minimum(r_env, r_trace)
+                if tr:
+                    tr_clip = _clip_trace_to_envelope(tr, eq_lat, eq_lng, envelope)
+                    r_trace = _polyline_dist_vec(flat_lats, flat_lngs, tr_clip, eq_lat, eq_lng)
+                    r_i = np.minimum(r_env, r_trace)
+                else:
+                    r_i = r_env
                 r_eff = w * r_i + (1.0 - w) * dist
                 if _s_deep > 0.0:
                     r_eff = r_eff + _s_deep * (np.sqrt(r_eff ** 2 + depth ** 2) - r_eff)
