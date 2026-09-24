@@ -93,6 +93,11 @@ PGV_CORR_TABLE = {
            (200.0, 400.0, 0.25), (400.0, 1e9, 0.20)],
     "TR": [(0.0, 60.0, 0.0), (60.0, 100.0, 0.0), (100.0, 200.0, 0.20),
            (200.0, 400.0, 0.25), (400.0, 1e9, 0.20)],
+    # CN：station_obs_cn.json 35809 条（tools/fit_cn_pgv_correction.py，半修正）
+    # 近场与 JP/TR 同口径置 0：负 δ 随距离回升会压过衰减斜率，破坏 I(R) 单调；
+    # 100km 外随距离转为低估（上调）；M>=7 远场 Δ≈+0.36
+    "CN": [(0.0, 60.0, 0.0), (60.0, 100.0, 0.0), (100.0, 200.0, 0.04),
+           (200.0, 400.0, 0.12), (400.0, 1e9, 0.24)],
 }
 MECH_FUSION_P = float(os.environ.get("EEW_MECH_FUSION_P", "0.7"))       # 机制解融合权重（1=唯一覆盖旧行为）
 MECH_CONFLICT_DEG = float(os.environ.get("EEW_MECH_CONFLICT_DEG", "30"))  # 机制解与 GEM 走向冲突阈值
@@ -1358,10 +1363,10 @@ def gb17742_intensity(pga_cms2, pgv_cms):
     pgv = max(pgv_cms / 100.0, 1e-9)   # m/s
     ia = 3.17 * math.log10(pga) + 6.59
     iv = 3.00 * math.log10(pgv) + 9.77
-    if abs(ia - iv) <= 1.0:
-        intensity = (ia + iv) / 2.0
-    else:
-        intensity = max(ia, iv)
+    # I_A、I_V 是同一烈度的两个估计：等权平均为最小方差组合，且因权重不随距离变化，
+    # 保持 I(R) 单调。|Δ|>1 时标准写「核查后取大」，自动取大会在阈值处跳 0.5 度、
+    # 并随距离偏向 max 破坏单调；IA/IV 仍原样返回供 intensity_control 诊断。
+    intensity = (ia + iv) / 2.0
     return max(0.0, min(12.0, intensity)), ia, iv
 
 
@@ -1760,20 +1765,18 @@ def event_pgv_bias(event_key):
 
 def pgv_correction(region, r_eff_km, depth=0.0, vs30=500.0):
     """PGV 对数域残差修正 δ（单点）：δ>0 表示预测偏低需上调 PGV。
-    模式：model=OLS 残差模型（data/pgv_residual_model.json，缺失时回退查表）；
-    table=区域×距离分段查表。近场段（<gate）受线源几何假象主导不做上调；
-    深源事件（h>=60km）不适用；中国/尼泊尔等样本不足区域修正量为 0。"""
+    模式：model=OLS 残差模型（data/pgv_residual_model.json，JP/TR；其余区域回退查表）；
+    table=区域×距离分段查表（含 CN）。近场段（<gate）线源几何假象段可为负（下调）；
+    深源事件（h>=60km）不适用。"""
     if not PGV_CORR or float(depth) >= 60.0:
         return 0.0
     mode = PGV_CORR_MODE
     r = float(r_eff_km)
     if mode == "model":
         m = _load_pgv_model()
-        if not m:
+        if not m or region not in ("JP", "TR"):
             mode = "table"
         else:
-            if region not in ("JP", "TR"):
-                return 0.0
             gate = float(m.get("gate_km", 100.0))
             if r < gate:
                 return 0.0
@@ -1788,10 +1791,22 @@ def pgv_correction(region, r_eff_km, depth=0.0, vs30=500.0):
     table = PGV_CORR_TABLE.get(region)
     if not table:
         return 0.0
-    for r_lo, r_hi, d in table:
-        if r_lo <= r < r_hi:
-            return d * PGV_CORR_SCALE
-    return 0.0
+    return _pgv_corr_table_interp(table, r) * PGV_CORR_SCALE
+
+
+def _pgv_corr_table_interp(table, r):
+    """分段 δ 的线性插值（节点取各段边界），避免硬台阶造成距离非连续。"""
+    if r <= table[0][0]:
+        return float(table[0][2])
+    for i in range(len(table) - 1):
+        r_lo, _hi0, d0 = table[i]
+        r_hi, _hi1, d1 = table[i + 1]
+        if r <= r_hi:
+            if r_hi <= r_lo:
+                return float(d1)
+            t = (r - r_lo) / (r_hi - r_lo)
+            return float(d0) + t * (float(d1) - float(d0))
+    return float(table[-1][2])
 
 
 def pgv_correction_vec(region, r_eff_arr, depth=0.0, vs30s=None):
@@ -1825,13 +1840,10 @@ def pgv_correction_vec(region, r_eff_arr, depth=0.0, vs30s=None):
         return out
     table = PGV_CORR_TABLE.get(region)
     if table:
-        # 全部 r_hi 作为分段右边界：searchsorted(side='right') 落在第 i 段 ⇔ r_lo<=r<r_hi，
-        # 与单点版逐段循环口径一致（此前 [:-1] 少了最后一段边界导致远段错位）
-        edges = [r_hi for _r_lo, r_hi, _d in table]
+        # 与单点 _pgv_corr_table_interp 同口径：分段线性插值（避免硬台阶导致网格/单点不一致）
+        nodes = np.array([r_lo for r_lo, _r_hi, _d in table], dtype=np.float64)
         vals = np.array([d for _r_lo, _r_hi, d in table], dtype=np.float64)
-        idx = np.searchsorted(edges, np.asarray(r_eff_arr), side="right")
-        idx = np.minimum(idx, len(vals) - 1)   # 超出最后边界的点归入末段
-        out = vals[idx] * PGV_CORR_SCALE
+        out = np.interp(np.asarray(r_eff_arr, dtype=np.float64), nodes, vals) * PGV_CORR_SCALE
     return out
 
 
@@ -2681,8 +2693,8 @@ def _vectorized_pipeline(mag, r_used_km, vs30s, zone_idx, depth=0.0,
     pgv_si = np.maximum(pgv / 100.0, 1e-9)
     ia = 3.17 * np.log10(pga_si) + 6.59
     iv = 3.00 * np.log10(pgv_si) + 9.77
-    diff_ok = np.abs(ia - iv) <= 1.0
-    intensity = np.where(diff_ok, (ia + iv) / 2.0, np.maximum(ia, iv))
+    # 与 gb17742_intensity 同口径：等权平均，保持 I(R) 单调
+    intensity = (ia + iv) / 2.0
     intensity = np.clip(intensity, 1.0 if academic else INTENSITY_FLOOR, 12.0)
     if not academic:
         intensity = _perception_fade_vec(intensity)
