@@ -113,7 +113,8 @@ _INTERNAL_TOKEN_CACHE: str | None = None
 
 def internal_token() -> str:
     """本机内部接口共享密钥（data/internal_token 或 EEW_INTERNAL_TOKEN）。
-    用于防止同机反代把 client 伪装成 127.0.0.1 后读取推送密钥。"""
+    用于防止同机反代把 client 伪装成 127.0.0.1 后读取推送密钥。
+    读写失败时抛错，绝不降级为固定回退值。"""
     global _INTERNAL_TOKEN_CACHE
     env = os.environ.get("EEW_INTERNAL_TOKEN", "").strip()
     if env:
@@ -121,19 +122,22 @@ def internal_token() -> str:
     if _INTERNAL_TOKEN_CACHE:
         return _INTERNAL_TOKEN_CACHE
     token_path = os.path.join(os.path.dirname(DB_PATH), "internal_token")
-    try:
-        if os.path.exists(token_path):
-            with open(token_path, "r", encoding="utf-8") as f:
-                _INTERNAL_TOKEN_CACHE = f.read().strip()
-                return _INTERNAL_TOKEN_CACHE
-        import secrets as _secrets
-        _INTERNAL_TOKEN_CACHE = _secrets.token_urlsafe(32)
-        os.makedirs(os.path.dirname(token_path), exist_ok=True)
-        with open(token_path, "w", encoding="utf-8") as f:
-            f.write(_INTERNAL_TOKEN_CACHE)
+    if os.path.exists(token_path):
+        with open(token_path, "r", encoding="utf-8") as f:
+            _INTERNAL_TOKEN_CACHE = f.read().strip()
+        if not _INTERNAL_TOKEN_CACHE:
+            raise RuntimeError("internal_token 文件为空")
         return _INTERNAL_TOKEN_CACHE
+    import secrets as _secrets
+    _INTERNAL_TOKEN_CACHE = _secrets.token_urlsafe(32)
+    os.makedirs(os.path.dirname(token_path), exist_ok=True)
+    with open(token_path, "w", encoding="utf-8") as f:
+        f.write(_INTERNAL_TOKEN_CACHE)
+    try:
+        os.chmod(token_path, 0o600)
     except Exception:
-        return _INTERNAL_TOKEN_CACHE or "eew-internal"
+        pass
+    return _INTERNAL_TOKEN_CACHE
 
 
 # ---------- users ----------

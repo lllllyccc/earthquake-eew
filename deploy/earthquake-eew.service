@@ -10,6 +10,9 @@ ExecStart=/bin/bash /home/ubuntu/earthquake-eew/deploy/start.sh
 Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
+# 反代 HTTPS 部署时保持 Secure Cookie；纯 HTTP 调试可临时改为 0
+Environment=EEW_SECURE_COOKIE=1
+Environment=EEW_ENV=prod
 
 [Install]
 WantedBy=multi-user.target

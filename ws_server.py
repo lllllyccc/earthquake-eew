@@ -481,6 +481,8 @@ def process_eqlist(event_data):
                 max_distance = float(loc.get("MAX_DISTANCE_KM", 1000.0))
                 row = {
                     "strategy": loc["name"],
+                    "user_id": loc.get("user_id"),
+                    "strategy_id": loc.get("id"),
                     "distance_km": round(distance, 1),
                     "local_intensity": round(local_intensity, 1),
                     "countdown_s": countdown,
@@ -647,6 +649,8 @@ def process_event(event_data, dedup_key=None):
             and (countdown > 0 or distance <= 30) and distance <= max_distance
         row = {
             "strategy": loc["name"],
+            "user_id": loc.get("user_id"),
+            "strategy_id": loc.get("id"),
             "distance_km": round(distance, 1),
             "local_intensity": round(local_intensity, 1),
             "countdown_s": countdown,

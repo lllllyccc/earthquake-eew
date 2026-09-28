@@ -46,3 +46,8 @@ fix_monitor.py
 fix_startup.py
 test_wolfx_ws.py
 test_import.py
+
+# 安全审计/侦察报告（含复现步骤，不入库不外泄）
+docs/private/
+tools/guest_recon.py
+tools/guest_followup.py

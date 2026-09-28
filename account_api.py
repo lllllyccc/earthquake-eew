@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 import auth
 import db
+import urlguard
 
 router = APIRouter()
 
@@ -27,7 +28,7 @@ class LoginBody(BaseModel):
 
 
 class StrategyBody(BaseModel):
-    name: str = ""
+    name: str = Field(default="", max_length=64)
     lat: float
     lng: float
     min_intensity: float
@@ -35,8 +36,8 @@ class StrategyBody(BaseModel):
     max_distance: float = 1000.0
     sound: str = "electronic"
     call: str = "0"
-    push_url: str = ""
-    panel_url: str = ""
+    push_url: str = Field(default="", max_length=512)
+    panel_url: str = Field(default="", max_length=512)
     eqlist_fallback: bool = False
 
 
@@ -166,6 +167,7 @@ def api_delete_strategy(strategy_id: int, request: Request):
 @router.post("/api/strategies/{strategy_id}/test")
 def api_test_strategy(strategy_id: int, request: Request):
     user = auth.require_user(request)
+    auth.check_rate_limit(request, "test-push", str(user["id"]))
     s = db.get_strategy(strategy_id)
     if s is None:
         raise HTTPException(status_code=404, detail="策略不存在")
@@ -173,6 +175,9 @@ def api_test_strategy(strategy_id: int, request: Request):
         raise HTTPException(status_code=403, detail="无权测试该策略")
     if not s.get("push_url"):
         raise HTTPException(status_code=400, detail="该策略未配置推送地址")
+    ok_url, why = urlguard.validate_push_url(s.get("push_url") or "", resolve=True)
+    if not ok_url:
+        raise HTTPException(status_code=400, detail=f"推送地址不合法: {why}")
     # 延迟导入，避免循环依赖
     from monitor import trigger_bark_alert  # type: ignore
 
@@ -182,6 +187,7 @@ def api_test_strategy(strategy_id: int, request: Request):
         location="[策略测试]", mag=6.0, intensity=intensity, countdown=12,
         loc_cfg=legacy, is_test=True,
     )
+    auth.record_failure(request, "test-push", str(user["id"])) if not ok else auth.clear_failures(request, "test-push", str(user["id"]))
     return {"ok": bool(ok), "msg": "测试推送已发送" if ok else "推送失败，请检查 PUSH URL"}
 
 
@@ -192,6 +198,18 @@ def _validate_strategy(body: StrategyBody) -> None:
         raise HTTPException(status_code=400, detail="烈度区间不合法")
     if body.max_distance <= 0:
         raise HTTPException(status_code=400, detail="距离上限必须为正")
+    if len(body.name or "") > 64:
+        raise HTTPException(status_code=400, detail="策略名称最长 64 字符")
+    if body.sound not in ("alarm", "electronic", "normal"):
+        raise HTTPException(status_code=400, detail="警报声音不合法")
+    if str(body.call) not in ("0", "1"):
+        raise HTTPException(status_code=400, detail="持续呼叫仅支持 0/1")
+    ok, why = urlguard.validate_push_url(body.push_url or "")
+    if not ok:
+        raise HTTPException(status_code=400, detail=f"推送地址不合法: {why}")
+    ok, why = urlguard.validate_panel_url(body.panel_url or "")
+    if not ok:
+        raise HTTPException(status_code=400, detail=f"详情页地址不合法: {why}")
 
 
 def _to_legacy(s: dict) -> dict:

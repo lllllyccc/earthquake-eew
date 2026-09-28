@@ -21,8 +21,19 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # 简易失败限速：key -> 失败时间戳队列
 _fail_lock_times: dict[str, deque] = defaultdict(deque)
 _FAIL_WINDOW_S = 60.0
-_FAIL_MAX = 5
+_FAIL_IP_MAX = 20          # 单 IP 硬限速（防爆破）
+_FAIL_EMAIL_MAX = 20       # 单邮箱仅用于渐进延迟，不做硬锁（防第三方锁死管理员）
 _FAIL_MAP_MAX = 2000
+_DUMMY_SALT = b"\x11" * 16
+_DUMMY_HASH = None
+
+
+def _dummy_password_work() -> None:
+    """邮箱不存在时也做等价 PBKDF2，消除登录时间侧信道。"""
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH, _ = hash_password("eew-timing-equalizer", _DUMMY_SALT)
+    verify_password("eew-timing-equalizer", _DUMMY_HASH, _DUMMY_SALT.hex())
 
 
 def hash_password(password: str, salt: bytes | None = None) -> tuple[str, str]:
@@ -63,19 +74,31 @@ def _rate_keys(request: Request, kind: str, email: str = "") -> list[str]:
 def _trim_fail_map() -> None:
     if len(_fail_lock_times) <= _FAIL_MAP_MAX:
         return
-    # 丢弃最旧的一半 key
     for key in sorted(_fail_lock_times, key=lambda k: _fail_lock_times[k][-1] if _fail_lock_times[k] else 0)[:_FAIL_MAP_MAX // 2]:
         _fail_lock_times.pop(key, None)
 
 
+def _prune(q: deque, now: float) -> None:
+    while q and now - q[0] > _FAIL_WINDOW_S:
+        q.popleft()
+
+
 def check_rate_limit(request: Request, kind: str, email: str = "") -> None:
+    """IP 维度硬限速；邮箱维度只做渐进延迟，绝不把合法用户锁在门外。"""
     now = time.time()
-    for key in _rate_keys(request, kind, email):
-        q = _fail_lock_times[key]
-        while q and now - q[0] > _FAIL_WINDOW_S:
-            q.popleft()
-        if len(q) >= _FAIL_MAX:
-            raise HTTPException(status_code=429, detail="尝试过于频繁，请稍后再试")
+    ip = request.client.host if request.client else "?"
+    ip_key = f"{kind}:ip:{ip}"
+    q = _fail_lock_times[ip_key]
+    _prune(q, now)
+    if len(q) >= _FAIL_IP_MAX:
+        raise HTTPException(status_code=429, detail="尝试过于频繁，请稍后再试")
+    em = (email or "").strip().lower()
+    if em:
+        eq = _fail_lock_times[f"{kind}:email:{em}"]
+        _prune(eq, now)
+        # 渐进延迟：第 5 次失败后最多睡 5 秒，不做 429 硬锁
+        if len(eq) >= 5:
+            time.sleep(min(5.0, 0.2 * (2 ** min(len(eq) - 5, 4))))
 
 
 def record_failure(request: Request, kind: str, email: str = "") -> None:
@@ -145,37 +168,42 @@ def public_user_payload(user) -> Optional[dict]:
 
 
 def register_user(email: str, password: str, invite_code: str, display_name: str = "") -> int:
-    """校验邀请码并创建用户；失败抛 ValueError。邀请码占用与用户创建同一事务。"""
+    """校验邀请码并创建用户；失败抛 ValueError。邀请码占用与用户创建同一事务。
+    先验邀请码，避免无邀请码时通过错误文案枚举已注册邮箱。"""
     email = (email or "").strip()
     if not valid_email(email):
         raise ValueError("邮箱格式不正确")
     if not valid_password(password):
         raise ValueError("密码至少 8 位")
-    if db.get_user_by_email(email):
-        raise ValueError("该邮箱已注册")
     invite = db.get_invite_code(invite_code or "")
     if invite is None:
         raise ValueError("邀请码无效")
     if invite["used_by"] is not None:
-        raise ValueError("邀请码已被使用")
+        raise ValueError("邀请码无效")
     if invite["expires_at"] <= db._now():
-        raise ValueError("邀请码已过期")
+        raise ValueError("邀请码无效")
+    if db.get_user_by_email(email):
+        raise ValueError("注册信息无效")
 
     pw_hash, pw_salt = hash_password(password)
     try:
         return db.create_user_with_invite(email, pw_hash, pw_salt, invite_code, display_name or "")
-    except ValueError:
-        raise
+    except ValueError as e:
+        # 对外统一模糊文案，细节进服务端日志由调用方处理
+        raise ValueError("注册信息无效") from e
     except Exception as e:
-        raise ValueError(f"注册失败: {e}")
+        raise ValueError("注册失败") from e
 
 
 def login_user(email: str, password: str) -> int:
     user = db.get_user_by_email(email or "")
-    if user is None or not verify_password(password or "", user["password_hash"], user["password_salt"]):
+    if user is None:
+        _dummy_password_work()  # 时间侧信道对齐
+        raise ValueError("邮箱或密码错误")
+    if not verify_password(password or "", user["password_hash"], user["password_salt"]):
         raise ValueError("邮箱或密码错误")
     if user["status"] != "active":
-        raise ValueError("账号已被封禁")
+        raise ValueError("邮箱或密码错误")
     db.touch_last_login(user["id"])
     return int(user["id"])
 

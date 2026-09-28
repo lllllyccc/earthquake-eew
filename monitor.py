@@ -199,6 +199,15 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
     if not base_push_url:
         logger.warning("策略 %s 未配置 PUSH_URL，跳过推送", loc_cfg.get("name"))
         return False
+    try:
+        import urlguard as _urlguard
+        _ok, _why = _urlguard.validate_push_url(base_push_url, resolve=True)
+        if not _ok:
+            logger.error("策略 %s 推送地址被防护拒绝: %s", loc_cfg.get("name"), _why)
+            return False
+    except Exception as e:
+        logger.error("推送地址校验异常: %s", e)
+        return False
     
     sound_type = loc_cfg.get("SOUND_TYPE", "alarm")
     call_duration = loc_cfg.get("CALL_DURATION", "0")
@@ -255,8 +264,11 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         "call": call,
         "url": detail_url
     }
-    try: 
-        res = requests.get(url, params=params, timeout=10)
+    try:
+        res = requests.get(url, params=params, timeout=10, allow_redirects=False)
+        if res.status_code in (301, 302, 303, 307, 308):
+            logger.warning("预警推送被重定向拒绝: %s", loc_cfg["name"])
+            return False
         if res.status_code == 200:
             logger.info("预警推送成功: %s, 烈度 %.1f", loc_cfg["name"], intensity)
         else:
@@ -318,6 +330,10 @@ def process_eew_data(raw_message):
             
             event_results.append({
                 "strategy": loc["name"],
+                "user_id": loc.get("user_id"),
+                "strategy_id": loc.get("id"),
+                "user_id": loc.get("user_id"),
+                "strategy_id": loc.get("id"),
                 "distance_km": round(distance, 1),
                 "local_intensity": round(local_intensity, 1),
                 "countdown_s": countdown,
@@ -383,6 +399,8 @@ def process_eew_data(raw_message):
                     
                     event_results.append({
                         "strategy": loc["name"],
+                        "user_id": loc.get("user_id"),
+                        "strategy_id": loc.get("id"),
                         "distance_km": round(distance, 1),
                         "local_intensity": round(local_intensity, 1),
                         "countdown_s": countdown,
@@ -543,6 +561,8 @@ def backup_polling_thread():
                     
                     event_results.append({
                         "strategy": loc["name"],
+                        "user_id": loc.get("user_id"),
+                        "strategy_id": loc.get("id"),
                         "distance_km": round(distance, 1),
                         "local_intensity": round(local_intensity, 1),
                         "countdown_s": countdown,
@@ -647,6 +667,8 @@ def p2pquake_websocket_thread():
                         
                         event_results.append({
                             "strategy": loc["name"],
+                            "user_id": loc.get("user_id"),
+                            "strategy_id": loc.get("id"),
                             "distance_km": round(distance, 1),
                             "local_intensity": round(local_intensity, 1),
                             "countdown_s": countdown,
@@ -704,12 +726,35 @@ def p2pquake_websocket_thread():
                     pass
 
 # ==================== 3. 升级版分级控制面板 ====================
-app = FastAPI()
+app = FastAPI(
+    docs_url=None if os.environ.get("EEW_ENV", "prod") != "dev" else "/docs",
+    redoc_url=None if os.environ.get("EEW_ENV", "prod") != "dev" else "/redoc",
+    openapi_url=None if os.environ.get("EEW_ENV", "prod") != "dev" else "/openapi.json",
+)
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
 app.include_router(account_api.router)
 _index_html_cache = {"ts": 0.0, "html": None}
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    # 前端依赖 Leaflet/marked/katex CDN，CSP 仅锁默认源与已用 CDN
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; img-src 'self' data: https://*.tile.openstreetmap.org https://unpkg.com; "
+        "style-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net; "
+        "script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net; "
+        "connect-src 'self'",
+    )
+    if os.environ.get("EEW_SECURE_COOKIE", "0") == "1":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    return response
 
 
 @app.on_event("startup")
@@ -752,9 +797,10 @@ def _require_loopback(request: Request) -> None:
 
 
 def _require_internal(request: Request) -> None:
-    """回环 + 内部令牌双检：防同机反代把外网请求伪造成 127.0.0.1。"""
+    """回环 + 内部令牌双检：防同机反代把外网请求伪造成 127.0.0.1。
+    令牌仅接受请求头，禁止 query 串（避免落入访问日志/Referer）。"""
     _require_loopback(request)
-    token = request.headers.get("x-eew-internal-token") or request.query_params.get("token") or ""
+    token = request.headers.get("x-eew-internal-token") or ""
     expected = db_module.internal_token()
     if not expected or not hmac.compare_digest(token, expected):
         raise HTTPException(status_code=403, detail="内部令牌无效")
@@ -794,8 +840,9 @@ def api_config(request: Request):
 
 # ==== 原有 API ====
 @app.get("/api/status")
-def api_status():
-    return {
+def api_status(request: Request):
+    # 公开仅返回连通性摘要；资源指标需登录，避免暴露打击窗口
+    data = {
         "server_ok": True,
         "ws_connected": ws_status["connected"],
         "ws_last_data": ws_status.get("last_data"),
@@ -808,14 +855,17 @@ def api_status():
         "backup_last_check": backup_status.get("last_check"),
         "usgs_mech_updated": mech_status.get("updated", 0),
         "usgs_mech_last_check": mech_status.get("last_check"),
-        "cpu": psutil.cpu_percent(),
-        "memory": psutil.virtual_memory().percent
     }
+    if auth_module.current_user(request) is not None:
+        data["cpu"] = psutil.cpu_percent()
+        data["memory"] = psutil.virtual_memory().percent
+    return data
 
 
 @app.get("/api/metrics")
-def api_metrics():
-    """运行时指标 JSON（供面板/监控系统采集）"""
+def api_metrics(request: Request):
+    """运行时指标 JSON（需登录）"""
+    auth_module.require_user(request)
     avg_latency = 0.0
     if ws_metrics.get("engine_latency_ms_count", 0) > 0:
         avg_latency = ws_metrics["engine_latency_ms_sum"] / ws_metrics["engine_latency_ms_count"]
@@ -948,7 +998,9 @@ def api_engine_candidates(request: Request, lat: float, lng: float, mag: float =
 
 
 @app.get("/api/events")
-def api_events(limit: int = 100, min_mag: float = 0, triggered_only: int = 0):
+def api_events(request: Request, limit: int = 100, min_mag: float = 0, triggered_only: int = 0):
+    """公开事件流。策略名对非本人脱敏，避免暴露住址语义。"""
+    viewer = auth_module.current_user(request)
     events = []
     if os.path.exists(EVENT_LOG_PATH):
         try:
@@ -967,6 +1019,21 @@ def api_events(limit: int = 100, min_mag: float = 0, triggered_only: int = 0):
         results = ev.get("results", [])
         if triggered_only and not any(r.get("triggered") for r in results):
             continue
+        safe_results = []
+        for r in results:
+            owner = r.get("user_id")
+            sid = r.get("strategy_id") or r.get("id") or ""
+            show_name = viewer is not None and owner is not None and (
+                viewer["id"] == owner or viewer["role"] == "admin"
+            )
+            raw_name = r.get("name") or r.get("strategy") or ""
+            name = raw_name if show_name else (f"策略#{sid}" if sid else "策略")
+            safe_results.append({
+                "name": name,
+                "intensity": r.get("intensity", r.get("local_intensity", 0)),
+                "triggered": bool(r.get("triggered")),
+                "distance_km": r.get("distance_km", 0),
+            })
         out.append({
             "time": ev.get("time", ""),
             "source": ev.get("source", ""),
@@ -977,12 +1044,7 @@ def api_events(limit: int = 100, min_mag: float = 0, triggered_only: int = 0):
             "depth": ev.get("depth", 0),
             "is_final": bool(ev.get("is_final")),
             "triggered": any(r.get("triggered") for r in results),
-            "results": [
-                {"name": r.get("name", ""), "intensity": r.get("intensity", 0),
-                 "triggered": bool(r.get("triggered")),
-                 "distance_km": r.get("distance_km", 0)}
-                for r in results
-            ],
+            "results": safe_results,
         })
         if len(out) >= limit:
             break
@@ -1028,7 +1090,7 @@ def _resid_stats(rows, key):
 
 
 @app.get("/api/stations/summary")
-def api_stations_summary(refresh: int = 0):
+def api_stations_summary(request: Request, refresh: int = 0):
     now = time.time()
     if refresh or _station_summary_cache["data"] is None or now - _station_summary_cache["ts"] > 300:
         try:
@@ -1094,7 +1156,10 @@ def api_stations_summary(refresh: int = 0):
             logger.error("台站残差汇总失败: %s", e)
             return {"error": str(e)}
         _station_summary_cache["ts"] = time.time()
-    return _station_summary_cache["data"]
+    data = _station_summary_cache["data"]
+    if isinstance(data, dict) and auth_module.current_user(request) is None:
+        data = {k: v for k, v in data.items() if k != "notes"}
+    return data
 
 
 @app.get("/api/paper/meta")
@@ -1127,13 +1192,14 @@ def api_paper_md(download: int = 0):
 
 
 @app.get("/api/reports")
-def api_reports():
+def api_reports(request: Request):
+    auth_module.require_user(request)
     base = os.path.dirname(os.path.abspath(__file__))
     reports_dir = os.path.join(base, "reports")
     out = []
     if os.path.isdir(reports_dir):
         for name in sorted(os.listdir(reports_dir)):
-            if name.endswith(".md"):
+            if name.endswith(".md") and not _is_sensitive_report(name):
                 p = os.path.join(reports_dir, name)
                 try:
                     st = os.stat(p)
@@ -1144,11 +1210,22 @@ def api_reports():
     return {"reports": out}
 
 
+_SENSITIVE_REPORT_MARKERS = ("security-audit", "guest-recon", "pentest", "poc")
+
+
+def _is_sensitive_report(name: str) -> bool:
+    n = name.lower()
+    return any(m in n for m in _SENSITIVE_REPORT_MARKERS)
+
+
 @app.get("/api/reports/md")
-def api_report_md(name: str = ""):
+def api_report_md(request: Request, name: str = ""):
+    auth_module.require_user(request)
     base = os.path.dirname(os.path.abspath(__file__))
     reports_dir = os.path.join(base, "reports")
     safe = os.path.basename(name)
+    if _is_sensitive_report(safe):
+        return Response(content="# 报告不存在", media_type="text/markdown")
     path = os.path.join(reports_dir, safe)
     if not safe or not os.path.isfile(path):
         return Response(content="# 报告不存在", media_type="text/markdown")
@@ -1213,6 +1290,13 @@ def _push_server_status(user_id=None):
     status_text = get_server_status()
     success_count = 0
     for base_push_url in unique_urls:
+        try:
+            import urlguard as _urlguard
+            if not _urlguard.validate_push_url(base_push_url, resolve=True)[0]:
+                logger.error("状态推送地址被防护拒绝: %s", base_push_url[:40])
+                continue
+        except Exception:
+            continue
         title = "📊 服务器运行状态报告"
         body = f"【当前状态】{status_text}"
         url = f"{base_push_url}/{title}/{body}"
