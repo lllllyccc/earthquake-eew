@@ -111,6 +111,31 @@ class AuthTestCase(unittest.TestCase):
         db.set_setting("engine_overrides", {"PGA_FLOOR_CM_S2": 0.4})
         self.assertEqual(db.get_setting("engine_overrides")["PGA_FLOOR_CM_S2"], 0.4)
 
+    def test_create_user_with_invite_atomic(self):
+        db.create_invite_code("INV-AT", created_by=None, expires_at="2099-01-01T00:00:00")
+        h, s = auth.hash_password("password1")
+        uid = db.create_user_with_invite("at@ex.com", h, s, "INV-AT")
+        self.assertGreater(uid, 0)
+        # 同码不可再用，且不会产生第二个用户
+        with self.assertRaises(ValueError):
+            db.create_user_with_invite("at2@ex.com", h, s, "INV-AT")
+        self.assertIsNone(db.get_user_by_email("at2@ex.com"))
+        # 同邮箱不可重复
+        db.create_invite_code("INV-AT2", created_by=None, expires_at="2099-01-01T00:00:00")
+        with self.assertRaises(ValueError):
+            db.create_user_with_invite("at@ex.com", h, s, "INV-AT2")
+
+    def test_migrate_strategies_batch_sets_marker(self):
+        db.create_invite_code("INV-MB", created_by=None, expires_at="2099-01-01T00:00:00")
+        uid = auth.register_user("mb@ex.com", "password1", "INV-MB")
+        n = db.migrate_strategies_batch(uid, [{
+            "name": "B", "lat": 1, "lng": 2, "min_intensity": 1, "max_intensity": 3,
+            "max_distance": 10, "sound": "electronic", "call": "0",
+            "push_url": "https://api.day.app/REDACTED", "panel_url": "", "eqlist_fallback": False,
+        }])
+        self.assertEqual(n, 1)
+        self.assertIsNotNone(db.get_setting("legacy_config_migrated"))
+
 
 if __name__ == "__main__":
     unittest.main()

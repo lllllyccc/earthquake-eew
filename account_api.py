@@ -69,12 +69,10 @@ def _sanitize_strategy(s: dict, include_secret: bool = False) -> dict:
         "eqlist_fallback": s["eqlist_fallback"],
         "created_at": s.get("created_at"),
         "updated_at": s.get("updated_at"),
+        "push_url_set": bool(s.get("push_url")),
     }
     if include_secret:
         out["push_url"] = s.get("push_url") or ""
-    else:
-        out["push_url"] = (s.get("push_url") or "")[:12] + "…" if s.get("push_url") else ""
-        out["push_url_set"] = bool(s.get("push_url"))
     return out
 
 

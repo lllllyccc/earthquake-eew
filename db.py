@@ -122,6 +122,50 @@ def create_user(email: str, password_hash: str, password_salt: str,
         return int(cur.lastrowid)
 
 
+def create_user_with_invite(email: str, password_hash: str, password_salt: str,
+                            invite_code: str, display_name: str = "") -> int:
+    """原子注册：校验并占用邀请码 + 创建用户，避免并发下孤儿账号。"""
+    code = (invite_code or "").strip()
+    now = _now()
+    with _write_lock:
+        conn = _connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            inv = conn.execute(
+                "SELECT * FROM invite_codes WHERE code=? AND used_by IS NULL AND expires_at > ?",
+                (code, now),
+            ).fetchone()
+            if inv is None:
+                conn.execute("ROLLBACK")
+                raise ValueError("邀请码无效或已使用/过期")
+            if conn.execute("SELECT 1 FROM users WHERE email=? COLLATE NOCASE", (email.strip(),)).fetchone():
+                conn.execute("ROLLBACK")
+                raise ValueError("该邮箱已注册")
+            cur = conn.execute(
+                "INSERT INTO users (email, password_hash, password_salt, display_name, role, status, created_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (email.strip(), password_hash, password_salt, display_name or "", "user", "active", now),
+            )
+            user_id = int(cur.lastrowid)
+            cur = conn.execute(
+                "UPDATE invite_codes SET used_by=?, used_at=? WHERE code=? AND used_by IS NULL",
+                (user_id, now, code),
+            )
+            if cur.rowcount != 1:
+                conn.execute("ROLLBACK")
+                raise ValueError("邀请码已被使用")
+            conn.execute("COMMIT")
+            return user_id
+        except ValueError:
+            raise
+        except Exception as e:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+
+
 def get_user(user_id: int):
     return _connect().execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
 
@@ -442,3 +486,52 @@ def get_all_settings() -> dict:
         except Exception:
             out[r["key"]] = r["value"]
     return out
+
+
+def migrate_strategies_batch(user_id: int, items: list) -> int:
+    """一次性迁入旧配置策略；全成或全败，避免部分写入后误判已迁移。"""
+    if not items:
+        return 0
+    now = _now()
+    with _write_lock:
+        conn = _connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            n = 0
+            for data in items:
+                conn.execute(
+                    """INSERT INTO strategies
+                       (user_id, name, lat, lng, min_intensity, max_intensity, max_distance,
+                        sound, call, push_url, panel_url, eqlist_fallback, created_at, updated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        user_id,
+                        data.get("name") or "",
+                        float(data.get("lat") or 0),
+                        float(data.get("lng") or 0),
+                        float(data.get("min_intensity") or 1),
+                        float(data.get("max_intensity") or 12),
+                        float(data.get("max_distance") or 1000),
+                        data.get("sound") or "electronic",
+                        str(data.get("call") or "0"),
+                        data.get("push_url") or "",
+                        data.get("panel_url") or "",
+                        1 if data.get("eqlist_fallback") else 0,
+                        now,
+                        now,
+                    ),
+                )
+                n += 1
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('legacy_config_migrated', ?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (json.dumps({"at": now, "count": n}),),
+            )
+            conn.execute("COMMIT")
+            return n
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise

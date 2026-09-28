@@ -13,7 +13,7 @@ import traceback
 import sys
 from urllib.parse import urlencode
 from websocket import create_connection
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -102,22 +102,27 @@ def save_config(config_data):
 
 
 def migrate_legacy_config():
-    """将旧 config.json 策略迁入 admin 账号，并备份原文件。"""
+    """将旧 config.json 策略原子迁入 admin 账号，并备份原文件。
+    完成标记落在 app_settings.legacy_config_migrated；只有全部插入成功才改名备份，
+    避免部分失败后残留 config.json 被误丢弃。"""
     if not os.path.exists(CONFIG_PATH):
         return
     try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            cfgs = json.load(f)
-        if not isinstance(cfgs, list) or not cfgs:
+        if db_module.get_setting("legacy_config_migrated") is not None:
             os.replace(CONFIG_PATH, CONFIG_PATH + ".migrated")
             return
-        # 已有策略则视为已迁移
-        if db_module.list_strategies():
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            cfgs = json.load(f)
+        if not isinstance(cfgs, list):
+            logger.error("旧配置格式非法，跳过迁移")
+            return
+        if not cfgs:
+            db_module.set_setting("legacy_config_migrated", {"at": db_module._now(), "count": 0})
             os.replace(CONFIG_PATH, CONFIG_PATH + ".migrated")
             return
         admin = db_module.get_user_by_email(os.environ.get("EEW_ADMIN_EMAIL", "admin@localhost"))
-        if admin is None:
-            # bootstrap 在 init 时已建 admin；再兜底查第一个 admin
+        if admin is None or admin["role"] != "admin":
+            admin = None
             for u in db_module.list_users():
                 if u["role"] == "admin":
                     admin = db_module.get_user(u["id"])
@@ -125,8 +130,9 @@ def migrate_legacy_config():
         if admin is None:
             logger.error("迁移旧配置失败：找不到管理员账号")
             return
+        items = []
         for c in cfgs:
-            db_module.create_strategy(admin["id"], {
+            items.append({
                 "name": c.get("name", ""),
                 "lat": c.get("MY_LAT", 0),
                 "lng": c.get("MY_LNG", 0),
@@ -139,11 +145,13 @@ def migrate_legacy_config():
                 "panel_url": c.get("PANEL_URL", ""),
                 "eqlist_fallback": bool(c.get("EQLIST_FALLBACK", False)),
             })
+        n = db_module.migrate_strategies_batch(admin["id"], items)
+        # 全部成功后才备份原文件
         os.replace(CONFIG_PATH, CONFIG_PATH + ".migrated")
         _invalidate_config_cache()
-        logger.info("已迁移 %d 条旧策略到管理员账号", len(cfgs))
+        logger.info("已迁移 %d 条旧策略到管理员账号", n)
     except Exception as e:
-        logger.error("迁移旧配置失败: %s", e)
+        logger.error("迁移旧配置失败(保留 config.json 供重试): %s", e)
 
 # ==================== 2. 核心计算与烈度区间判定 ====================
 P_WAVE_SPEED = 6.0
@@ -736,9 +744,16 @@ class WsStatusUpdate(BaseModel):
     usgs_mech_updated: int | None = None
     metrics: dict | None = None
 
+def _require_loopback(request: Request) -> None:
+    host = request.client.host if request.client else ""
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(status_code=403, detail="仅允许本机访问")
+
+
 @app.post("/api/ws_status")
-def update_ws_status(data: WsStatusUpdate):
-    """ws_server 通过此接口更新共享状态"""
+def update_ws_status(data: WsStatusUpdate, request: Request):
+    """ws_server 通过此接口更新共享状态（仅本机回环）"""
+    _require_loopback(request)
     d = data.model_dump(exclude_none=True)
     key_map = {
         "ws_connected": "connected",
@@ -762,10 +777,10 @@ def update_ws_status(data: WsStatusUpdate):
 
 @app.get("/api/config")
 def api_config(request: Request):
-    """ws_server 内部读取监控配置（仅本机回环，含推送密钥）"""
-    host = request.client.host if request.client else ""
-    if host not in ("127.0.0.1", "::1", "localhost"):
-        raise HTTPException(status_code=403, detail="仅允许本机访问")
+    """ws_server 内部读取监控配置（仅本机回环，含推送密钥）。
+    注意：同机反代会把 client 变成回环地址，外部应勿将此路径反代出去；
+    采集侧优先直接读 SQLite（见 ws_server.SharedState.get_config）。"""
+    _require_loopback(request)
     return load_config()
 
 # ==== 原有 API ====
@@ -1161,14 +1176,14 @@ def _serve_index_page():
             "<h3>前端页面缺失: web/index.html</h3><pre>%s</pre>" % escape(str(e)))
 
 
-@app.get("/push_status")
+@app.post("/push_status")
 def push_server_status(request: Request):
     user = auth_module.require_user(request)
     ok, msg = _push_server_status(user["id"])
     return HTMLResponse(f'<script>alert("{escape(msg)}");window.location.href="/";</script>')
 
 
-@app.get("/api/push_status")
+@app.post("/api/push_status")
 def api_push_status(request: Request):
     user = auth_module.require_user(request)
     ok, msg = _push_server_status(user["id"])

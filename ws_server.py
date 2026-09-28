@@ -116,6 +116,15 @@ class SharedState:
 
     @staticmethod
     def get_config():
+        # 优先直接读 SQLite（多租户策略），失败再回退 monitor 内部接口
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import db as db_module
+            rows = db_module.strategies_legacy()
+            if rows:
+                return rows
+        except Exception:
+            pass
         try:
             r = requests.get(f"http://127.0.0.1:{MONITOR_PORT}/api/config", timeout=5)
             return r.json() if r.status_code == 200 else []

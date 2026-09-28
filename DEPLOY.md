@@ -175,6 +175,6 @@ Required Secrets:
 - `ws_connection.log` auto-maintained, max 500 entries
 - `start.sh` auto-cleans port conflicts on startup
 - Map uses Gaode tiles, stable in China
-- Web panel has no auth, restrict port 8090 via firewall
+- Web panel now has invite-code accounts (see docs/compose/spec/account-system.md); keep 8090 behind reverse-proxy/HTTPS and set EEW_ADMIN_EMAIL/EEW_ADMIN_PASSWORD on first boot
 - WebSocket uses `ws.sock.settimeout(75)` to avoid websocket-client CLOSE frame bug
 - Earthquake list data (cenc_eqlist/jma_eqlist) only logs, does not trigger alerts

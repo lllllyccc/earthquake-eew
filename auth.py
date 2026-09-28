@@ -22,6 +22,7 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _fail_lock_times: dict[str, deque] = defaultdict(deque)
 _FAIL_WINDOW_S = 60.0
 _FAIL_MAX = 5
+_FAIL_MAP_MAX = 2000
 
 
 def hash_password(password: str, salt: bytes | None = None) -> tuple[str, str]:
@@ -50,27 +51,43 @@ def valid_password(password: str) -> bool:
     return password is not None and len(password) >= 8
 
 
-def _rate_key(request: Request, kind: str, email: str = "") -> str:
+def _rate_keys(request: Request, kind: str, email: str = "") -> list[str]:
     ip = request.client.host if request.client else "?"
-    return f"{kind}:{ip}:{email.strip().lower()}"
+    keys = [f"{kind}:ip:{ip}"]
+    em = (email or "").strip().lower()
+    if em:
+        keys.append(f"{kind}:email:{em}")
+    return keys
+
+
+def _trim_fail_map() -> None:
+    if len(_fail_lock_times) <= _FAIL_MAP_MAX:
+        return
+    # 丢弃最旧的一半 key
+    for key in sorted(_fail_lock_times, key=lambda k: _fail_lock_times[k][-1] if _fail_lock_times[k] else 0)[:_FAIL_MAP_MAX // 2]:
+        _fail_lock_times.pop(key, None)
 
 
 def check_rate_limit(request: Request, kind: str, email: str = "") -> None:
-    key = _rate_key(request, kind, email)
     now = time.time()
-    q = _fail_lock_times[key]
-    while q and now - q[0] > _FAIL_WINDOW_S:
-        q.popleft()
-    if len(q) >= _FAIL_MAX:
-        raise HTTPException(status_code=429, detail="尝试过于频繁，请稍后再试")
+    for key in _rate_keys(request, kind, email):
+        q = _fail_lock_times[key]
+        while q and now - q[0] > _FAIL_WINDOW_S:
+            q.popleft()
+        if len(q) >= _FAIL_MAX:
+            raise HTTPException(status_code=429, detail="尝试过于频繁，请稍后再试")
 
 
 def record_failure(request: Request, kind: str, email: str = "") -> None:
-    _fail_lock_times[_rate_key(request, kind, email)].append(time.time())
+    now = time.time()
+    for key in _rate_keys(request, kind, email):
+        _fail_lock_times[key].append(now)
+    _trim_fail_map()
 
 
 def clear_failures(request: Request, kind: str, email: str = "") -> None:
-    _fail_lock_times.pop(_rate_key(request, kind, email), None)
+    for key in _rate_keys(request, kind, email):
+        _fail_lock_times.pop(key, None)
 
 
 def create_session(response: Response, user_id: int) -> str:
@@ -128,7 +145,7 @@ def public_user_payload(user) -> Optional[dict]:
 
 
 def register_user(email: str, password: str, invite_code: str, display_name: str = "") -> int:
-    """校验邀请码并创建用户；失败抛 ValueError。"""
+    """校验邀请码并创建用户；失败抛 ValueError。邀请码占用与用户创建同一事务。"""
     email = (email or "").strip()
     if not valid_email(email):
         raise ValueError("邮箱格式不正确")
@@ -145,10 +162,12 @@ def register_user(email: str, password: str, invite_code: str, display_name: str
         raise ValueError("邀请码已过期")
 
     pw_hash, pw_salt = hash_password(password)
-    user_id = db.create_user(email, pw_hash, pw_salt, role="user", display_name=display_name or "")
-    if not db.consume_invite_code(invite_code, user_id):
-        raise ValueError("邀请码已被使用")
-    return user_id
+    try:
+        return db.create_user_with_invite(email, pw_hash, pw_salt, invite_code, display_name or "")
+    except ValueError:
+        raise
+    except Exception as e:
+        raise ValueError(f"注册失败: {e}")
 
 
 def login_user(email: str, password: str) -> int:

@@ -285,7 +285,7 @@ async function pageDashboard(view) {
   const psb = $('#push-status-btn');
   if (psb) psb.addEventListener('click', async () => {
     try {
-      const r = await api('/api/push_status');
+      const r = await api('/api/push_status', { method: 'POST' });
       toast(r.msg, r.success ? 'ok' : 'err');
     } catch (e) { toast('推送请求失败：' + e.message, 'err'); }
   });
@@ -929,7 +929,7 @@ async function pagePush(view) {
     </section>`;
   $('#ps-run').addEventListener('click', async () => {
     try {
-      const r = await api('/api/push_status');
+      const r = await api('/api/push_status', { method: 'POST' });
       toast(r.msg, r.success ? 'ok' : 'err');
     } catch (e) { toast('推送请求失败：' + e.message, 'err'); }
   });

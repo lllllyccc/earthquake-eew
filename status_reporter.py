@@ -26,12 +26,25 @@ ANOMALY_THRESHOLD_MINUTES = 90
 anomaly_start = {}
 
 def load_push_urls():
+    """推送地址来源：SQLite 策略表（多租户）；旧 config.json 仅作回退。"""
     urls = []
+    seen = set()
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import db as db_module
+        for s in db_module.strategies_legacy():
+            url = (s.get("PUSH_URL") or "").strip()
+            if url and url not in seen:
+                urls.append(url)
+                seen.add(url)
+    except Exception:
+        pass
+    if urls:
+        return urls
     if os.path.exists(CONFIG_PATH):
         try:
             with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
                 cfg = json.load(f)
-                seen = set()
                 for c in cfg:
                     url = c.get("PUSH_URL", "").strip()
                     if url and url not in seen:

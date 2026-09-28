@@ -43,9 +43,37 @@ class MigrateTest(unittest.TestCase):
         self.assertEqual(rows[0]["name"], "旧策略")
         self.assertFalse(os.path.exists(monitor.CONFIG_PATH))
         self.assertTrue(os.path.exists(monitor.CONFIG_PATH + ".migrated"))
+        self.assertIsNotNone(db.get_setting("legacy_config_migrated"))
         # 二次迁移不重复
         monitor.migrate_legacy_config()
         self.assertEqual(len(db.list_strategies()), 1)
+
+    def test_migrate_keeps_config_on_failure(self):
+        """迁移失败时不得备份/丢弃 config.json。"""
+        db.rebind(os.path.join(tempfile.mkdtemp(), "test_migrate_fail.db"))
+        auth.ensure_bootstrap_admin()
+        import monitor
+
+        tmp_cfg = os.path.join(TMP, "config_fail.json")
+        monitor.CONFIG_PATH = tmp_cfg
+        legacy = [{"id": 1, "name": "X", "MY_LAT": 1, "MY_LNG": 2,
+                   "MIN_INTENSITY": 1, "MAX_INTENSITY": 2, "MAX_DISTANCE_KM": 10,
+                   "SOUND_TYPE": "electronic", "CALL_DURATION": "0", "PUSH_URL": "u"}]
+        with open(tmp_cfg, "w", encoding="utf-8") as f:
+            json.dump(legacy, f)
+        # 没有 admin 时迁移应失败并保留文件
+        for u in db.list_users():
+            if u["role"] == "admin":
+                db.set_user_status(u["id"], "banned")
+        # ban 会清会话但不删用户；直接改 role 规避兜底查找
+        import sqlite3
+        conn = sqlite3.connect(db.DB_PATH)
+        conn.execute("UPDATE users SET role='user'")
+        conn.commit()
+        conn.close()
+        monitor.migrate_legacy_config()
+        self.assertTrue(os.path.exists(tmp_cfg), "迁移失败必须保留 config.json")
+        self.assertEqual(len(db.list_strategies()), 0)
 
 
 if __name__ == "__main__":
