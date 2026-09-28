@@ -18,9 +18,77 @@ function fmtP(x) {
   return (Number(x) * 100).toFixed(0) + '%';
 }
 async function api(url, opts) {
-  const r = await fetch(url, opts);
-  if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + url);
+  const r = await fetch(url, Object.assign({ credentials: 'same-origin' }, opts || {}));
+  if (r.status === 401) {
+    const err = new Error('未登录');
+    err.status = 401;
+    throw err;
+  }
+  if (!r.ok) {
+    let detail = 'HTTP ' + r.status + ' ' + url;
+    try {
+      const j = await r.json();
+      if (j && j.detail) detail = j.detail;
+    } catch (e) { /* ignore */ }
+    const err = new Error(detail);
+    err.status = r.status;
+    throw err;
+  }
   return r.json();
+}
+
+/* ================= 会话 ================= */
+const AUTH = { user: null, loaded: false };
+
+async function loadMe() {
+  try {
+    const r = await api('/api/auth/me');
+    AUTH.user = r.user;
+  } catch (e) {
+    AUTH.user = null;
+  }
+  AUTH.loaded = true;
+  renderNavAuth();
+  return AUTH.user;
+}
+
+function renderNavAuth() {
+  const el = document.getElementById('nav-auth');
+  if (!el) return;
+  const u = AUTH.user;
+  if (u) {
+    el.innerHTML = `
+      <span class="user-chip" title="${esc(u.email)}">${esc(u.display_name || u.email)}</span>
+      ${u.role === 'admin' ? '<a href="#/admin" data-route="/admin" class="admin-link">管理</a>' : ''}
+      <button class="btn ghost sm" id="logout-btn">退出</button>`;
+    const b = document.getElementById('logout-btn');
+    if (b) b.addEventListener('click', async () => {
+      try { await api('/api/auth/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
+      AUTH.user = null;
+      location.hash = '#/';
+      route();
+    });
+  } else {
+    el.innerHTML = `<a href="#/login" data-route="/login">登录</a>
+      <a href="#/register" data-route="/register" class="btn primary sm">注册</a>`;
+  }
+  // 管理链接高亮
+  document.querySelectorAll('#nav-links a').forEach(a => a.classList.toggle('active', a.dataset.route === parseHash().path));
+}
+
+function ensureUser() {
+  if (!AUTH.user) {
+    location.hash = '#/login';
+    throw new Error('请先登录');
+  }
+}
+
+function ensureAdmin() {
+  ensureUser();
+  if (AUTH.user.role !== 'admin') {
+    location.hash = '#/';
+    throw new Error('需要管理员权限');
+  }
 }
 function postForm(url, form) {
   return fetch(url, { method: 'POST', body: new URLSearchParams(new FormData(form)) });
@@ -101,27 +169,47 @@ function parseHash() {
 async function route() {
   const { path, params } = parseHash();
   _destroyMaps();
-  $$('#nav-links a').forEach(a => a.classList.toggle('active', a.dataset.route === path));
+  if (!AUTH.loaded) await loadMe();
+  renderNavAuth();
+  $$('#nav-links a, #nav-auth a').forEach(a => a.classList.toggle('active', a.dataset.route === path));
   const view = $('#view');
   try {
     if (path === '/') await pageDashboard(view);
-    else if (path === '/lab') await pageLab(view, params);
+    else if (path === '/login') await pageLogin(view);
+    else if (path === '/register') await pageRegister(view);
+    else if (path === '/admin') { ensureAdmin(); await pageAdmin(view); }
+    else if (path === '/lab') { ensureUser(); await pageLab(view, params); }
     else if (path === '/validate') await pageValidate(view);
     else if (path === '/paper') await pagePaper(view, params);
     else if (path === '/map') await pageMap(view);
     else if (path === '/logs') await pageLogs(view, params);
-    else if (path === '/push') await pagePush(view);
+    else if (path === '/push') { ensureUser(); await pagePush(view); }
     else view.innerHTML = '<div class="empty">页面不存在：' + esc(path) + '</div>';
   } catch (e) {
+    if (e && e.status === 401) {
+      view.innerHTML = '<div class="empty">请先 <a href="#/login">登录</a> 后使用该功能</div>';
+      return;
+    }
     view.innerHTML = '<div class="error-box">加载失败：' + esc(e.message || e) + '</div>';
   }
 }
 
 /* ================= 总览 ================= */
 async function pageDashboard(view) {
-  const [st, cfg, evs, prm] = await Promise.all([
-    api('/api/status'), api('/api/config'), api('/api/events?limit=8'), api('/api/engine/params')
+  const [st, evs] = await Promise.all([
+    api('/api/status'), api('/api/events?limit=8')
   ]);
+  let prm = { params: {} };
+  let strategies = [];
+  if (AUTH.user) {
+    try {
+      const [p, s] = await Promise.all([api('/api/engine/params'), api('/api/strategies')]);
+      prm = p;
+      strategies = s.strategies || [];
+    } catch (e) {
+      if (e.status !== 401) console.warn(e);
+    }
+  }
   const wsCls = st.ws_connected ? 'ok' : 'bad';
   const wsTxt = st.ws_connected ? '已连接' : '断开';
   const bkCls = st.backup_active ? 'warn' : 'muted';
@@ -129,8 +217,8 @@ async function pageDashboard(view) {
   const cpuCls = st.cpu > 85 ? 'bad' : (st.cpu > 60 ? 'warn' : 'ok');
   const memCls = st.memory > 85 ? 'bad' : (st.memory > 60 ? 'warn' : 'ok');
 
-  const stratCards = (cfg || []).map(c => strategyCard(c)).join('');
-  const addForm = `
+  const stratCards = strategies.map(c => strategyCard(c)).join('');
+  const addForm = AUTH.user ? `
     <details class="strategy"><summary class="strategy-head" style="cursor:pointer;list-style:none;">
       <div><div class="name">+ 新增监控策略</div><div class="meta">填写位置与推送参数</div></div>
     </summary>
@@ -155,7 +243,8 @@ async function pageDashboard(view) {
         <div class="fg" style="grid-column:1/-1;"><label>详情页地址</label><input name="panel_url" placeholder="https://eew.example.com"></div>
         <div class="form-actions" style="grid-column:1/-1;"><button class="btn primary" type="submit">添加策略</button></div>
       </form>
-    </div></details>`;
+    </div></details>` : `
+    <div class="empty">登录后可管理你的监控策略与 Bark 推送 · <a href="#/login">去登录</a></div>`;
 
   const paramsKeys = ['FAR_FIELD_KM', 'PGA_FLOOR_CM_S2', 'PGV_FLOOR_CM_S', 'PRUNE_INTENSITY',
     'INTENSITY_FLOOR', 'ZONE_BUFFER_KM', 'MAG_JUMP_TOLERANCE', 'MAG_DOWNGRADE_TOLERANCE',
@@ -183,19 +272,18 @@ async function pageDashboard(view) {
     <div class="cols-2">
       <section class="card"><h2>监控策略 <span class="hint">推送 / 触发配置</span></h2>
         ${stratCards}${addForm}
-        <div class="form-actions">
-          <button class="btn warn sm" id="push-status-btn">推送服务器状态</button>
-        </div>
+        ${AUTH.user ? '<div class="form-actions"><button class="btn warn sm" id="push-status-btn">推送服务器状态</button></div>' : ''}
       </section>
       <section class="card"><h2>最近地震</h2>
         <div class="ev-list">${recentEvents(evs.events || [])}</div>
       </section>
     </div>
     <section class="card"><h2>引擎参数 <span class="hint">engine_config.json / 环境变量</span></h2>
-      ${chips ? '<div class="param-chips">' + chips + '</div>' : '<div class="empty">参数不可用</div>'}
+      ${chips ? '<div class="param-chips">' + chips + '</div>' : '<div class="empty">登录后可见算法实验室参数</div>'}
     </section>`;
 
-  $('#push-status-btn').addEventListener('click', async () => {
+  const psb = $('#push-status-btn');
+  if (psb) psb.addEventListener('click', async () => {
     try {
       const r = await api('/api/push_status');
       toast(r.msg, r.success ? 'ok' : 'err');
@@ -204,8 +292,15 @@ async function pageDashboard(view) {
   const addF = $('#add-strategy');
   if (addF) addF.addEventListener('submit', async e => {
     e.preventDefault();
-    await postForm('/add', addF);
-    location.reload();
+    try {
+      await api('/api/strategies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(formToStrategy(addF))
+      });
+      toast('策略已添加', 'ok');
+      route();
+    } catch (err) { toast(err.message, 'err'); }
   });
   $$('.strategy[data-id] .strategy-head').forEach(h => h.addEventListener('click', () => {
     const s = h.closest('.strategy');
@@ -213,51 +308,75 @@ async function pageDashboard(view) {
   }));
   $$('form.strategy-form').forEach(f => f.addEventListener('submit', async e => {
     e.preventDefault();
-    await postForm('/update/' + f.dataset.id, f);
-    location.reload();
+    try {
+      await api('/api/strategies/' + f.dataset.id, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(formToStrategy(f))
+      });
+      toast('已保存', 'ok');
+      route();
+    } catch (err) { toast(err.message, 'err'); }
   }));
+}
+
+function formToStrategy(form) {
+  const fd = new FormData(form);
+  return {
+    name: fd.get('name') || '',
+    lat: Number(fd.get('lat')),
+    lng: Number(fd.get('lng')),
+    min_intensity: Number(fd.get('min_intensity')),
+    max_intensity: Number(fd.get('max_intensity')),
+    max_distance: Number(fd.get('max_distance')),
+    sound: fd.get('sound') || 'electronic',
+    call: String(fd.get('call') || '0'),
+    push_url: fd.get('push_url') || '',
+    panel_url: fd.get('panel_url') || '',
+    eqlist_fallback: fd.get('eqlist_fallback') === 'on'
+  };
 }
 
 function strategyCard(c) {
   const safe = esc(c.name);
   const soundMap = { alarm: '防空警报', electronic: '电子音', normal: '普通通知' };
-  const sound = soundMap[c.SOUND_TYPE] || c.SOUND_TYPE || '电子音';
+  const sound = soundMap[c.sound] || c.sound || '电子音';
   return `
   <div class="strategy" data-id="${c.id}">
     <div class="strategy-head">
       <div>
         <div class="name">${safe}</div>
-        <div class="meta">烈度 ${c.MIN_INTENSITY}–${c.MAX_INTENSITY} · 距离≤${c.MAX_DISTANCE_KM || 1000}km · ${sound}${c.CALL_DURATION === '1' ? ' · 持续呼叫' : ''}${c.EQLIST_FALLBACK ? ' · ⚡兜底' : ''}</div>
+        <div class="meta">烈度 ${c.min_intensity}–${c.max_intensity} · 距离≤${c.max_distance || 1000}km · ${sound}${String(c.call) === '1' ? ' · 持续呼叫' : ''}${c.eqlist_fallback ? ' · ⚡兜底' : ''}</div>
       </div>
       <div class="ops">
-        <a class="btn warn sm" href="/test/${c.id}">测试</a>
-        <a class="btn danger sm" href="/delete/${c.id}" onclick="return confirm('确定删除该策略？')">删除</a>
+        <button class="btn warn sm" data-test="${c.id}">测试</button>
+        <button class="btn danger sm" data-del="${c.id}">删除</button>
         <span class="chev">▾</span>
       </div>
     </div>
     <div class="strategy-body">
       <form class="strategy-form form-grid" data-id="${c.id}" style="grid-template-columns:1fr 1fr;">
         <div class="fg" style="grid-column:1/-1;"><label>名称</label><input name="name" value="${safe}" required></div>
-        <div class="fg"><label>纬度</label><input type="number" step="0.0001" name="lat" value="${c.MY_LAT}" required></div>
-        <div class="fg"><label>经度</label><input type="number" step="0.0001" name="lng" value="${c.MY_LNG}" required></div>
-        <div class="fg"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="${c.MIN_INTENSITY}" required></div>
-        <div class="fg"><label>烈度上限</label><input type="number" step="0.1" name="max_intensity" value="${c.MAX_INTENSITY}" required></div>
-        <div class="fg"><label>距离上限 (km)</label><input type="number" step="10" name="max_distance" value="${c.MAX_DISTANCE_KM || 1000}" required></div>
+        <div class="fg"><label>纬度</label><input type="number" step="0.0001" name="lat" value="${c.lat}" required></div>
+        <div class="fg"><label>经度</label><input type="number" step="0.0001" name="lng" value="${c.lng}" required></div>
+        <div class="fg"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="${c.min_intensity}" required></div>
+        <div class="fg"><label>烈度上限</label><input type="number" step="0.1" name="max_intensity" value="${c.max_intensity}" required></div>
+        <div class="fg"><label>距离上限 (km)</label><input type="number" step="10" name="max_distance" value="${c.max_distance || 1000}" required></div>
         <div class="fg"><label>警报声音</label><select name="sound">
-          <option value="alarm" ${c.SOUND_TYPE === 'alarm' ? 'selected' : ''}>防空警报</option>
-          <option value="electronic" ${c.SOUND_TYPE === 'electronic' ? 'selected' : ''}>电子音</option>
-          <option value="normal" ${c.SOUND_TYPE === 'normal' ? 'selected' : ''}>普通通知</option>
+          <option value="alarm" ${c.sound === 'alarm' ? 'selected' : ''}>防空警报</option>
+          <option value="electronic" ${c.sound === 'electronic' ? 'selected' : ''}>电子音</option>
+          <option value="normal" ${c.sound === 'normal' ? 'selected' : ''}>普通通知</option>
         </select></div>
         <div class="fg"><label>持续呼叫</label><select name="call">
-          <option value="0" ${String(c.CALL_DURATION) !== '1' ? 'selected' : ''}>关闭</option>
-          <option value="1" ${String(c.CALL_DURATION) === '1' ? 'selected' : ''}>开启</option>
+          <option value="0" ${String(c.call) !== '1' ? 'selected' : ''}>关闭</option>
+          <option value="1" ${String(c.call) === '1' ? 'selected' : ''}>开启</option>
         </select></div>
         <div class="fg"><label>eqlist 兜底</label><select name="eqlist_fallback">
-          <option value="off" ${!c.EQLIST_FALLBACK ? 'selected' : ''}>关闭</option>
-          <option value="on" ${c.EQLIST_FALLBACK ? 'selected' : ''}>开启</option>
+          <option value="off" ${!c.eqlist_fallback ? 'selected' : ''}>关闭</option>
+          <option value="on" ${c.eqlist_fallback ? 'selected' : ''}>开启</option>
         </select></div>
-        <div class="fg" style="grid-column:1/-1;"><label>Bark PUSH URL</label><input name="push_url" value="${esc(c.PUSH_URL || '')}"></div>
-        <div class="fg" style="grid-column:1/-1;"><label>详情页地址</label><input name="panel_url" value="${esc(c.PANEL_URL || '')}" placeholder="https://eew.example.com"></div>
+        <div class="fg" style="grid-column:1/-1;"><label>Bark PUSH URL</label><input name="push_url" value="${esc(c.push_url || '')}" placeholder="留空则保持原地址"></div>
+        <div class="fg" style="grid-column:1/-1;"><label>详情页地址</label><input name="panel_url" value="${esc(c.panel_url || '')}" placeholder="https://eew.example.com"></div>
         <div class="form-actions" style="grid-column:1/-1;"><button class="btn primary sm" type="submit">保存修改</button></div>
       </form>
     </div>
@@ -792,8 +911,8 @@ async function logsWs(body) {
 
 /* ================= 推送 ================= */
 async function pagePush(view) {
-  const cfg = await api('/api/config');
-  const urls = Array.from(new Set((cfg || []).map(c => (c.PUSH_URL || '').trim()).filter(Boolean)));
+  const cfg = (await api('/api/strategies')).strategies || [];
+  const urls = Array.from(new Set(cfg.map(c => (c.push_url || '').trim()).filter(Boolean)));
   view.innerHTML = `
     <div class="page-head"><h1>推送状态</h1>
       <div class="page-sub">通过 Bark 推送服务器运行状态到手机</div>
@@ -816,6 +935,232 @@ async function pagePush(view) {
   });
 }
 
+/* ================= 策略卡片事件委托 ================= */
+document.addEventListener('click', async (e) => {
+  const testBtn = e.target.closest && e.target.closest('[data-test]');
+  const delBtn = e.target.closest && e.target.closest('[data-del]');
+  if (testBtn) {
+    e.preventDefault();
+    try {
+      const r = await api('/api/strategies/' + testBtn.dataset.test + '/test', { method: 'POST' });
+      toast(r.msg || '已发送', r.ok ? 'ok' : 'err');
+    } catch (err) { toast(err.message, 'err'); }
+    return;
+  }
+  if (delBtn) {
+    e.preventDefault();
+    if (!confirm('确定删除该策略？')) return;
+    try {
+      await api('/api/strategies/' + delBtn.dataset.del, { method: 'DELETE' });
+      toast('已删除', 'ok');
+      route();
+    } catch (err) { toast(err.message, 'err'); }
+  }
+});
+
+/* ================= 登录 / 注册 / 管理 ================= */
+async function pageLogin(view) {
+  view.innerHTML = `
+    <div class="page-head"><h1>登录</h1><div class="page-sub">使用邮箱登录以管理监控策略</div></div>
+    <section class="card" style="max-width:420px;">
+      <form id="login-form" class="form-grid" style="grid-template-columns:1fr;">
+        <div class="fg"><label>邮箱</label><input type="email" name="email" required autocomplete="username"></div>
+        <div class="fg"><label>密码</label><input type="password" name="password" required autocomplete="current-password"></div>
+        <div class="form-actions"><button class="btn primary" type="submit">登录</button>
+          <a class="btn ghost" href="#/register">没有账号？注册</a></div>
+      </form>
+    </section>`;
+  $('#login-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const r = await api('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: fd.get('email'), password: fd.get('password') })
+      });
+      AUTH.user = r.user;
+      renderNavAuth();
+      toast('登录成功', 'ok');
+      location.hash = '#/';
+      route();
+    } catch (err) { toast(err.message, 'err'); }
+  });
+}
+
+async function pageRegister(view) {
+  view.innerHTML = `
+    <div class="page-head"><h1>注册</h1><div class="page-sub">需要有效邀请码 · 新用户可配置自己的预警策略</div></div>
+    <section class="card" style="max-width:420px;">
+      <form id="reg-form" class="form-grid" style="grid-template-columns:1fr;">
+        <div class="fg"><label>邮箱</label><input type="email" name="email" required autocomplete="username"></div>
+        <div class="fg"><label>显示名（可选）</label><input name="display_name" autocomplete="nickname"></div>
+        <div class="fg"><label>密码（至少 8 位）</label><input type="password" name="password" required minlength="8" autocomplete="new-password"></div>
+        <div class="fg"><label>邀请码</label><input name="invite_code" required></div>
+        <div class="form-actions"><button class="btn primary" type="submit">注册并登录</button>
+          <a class="btn ghost" href="#/login">已有账号</a></div>
+      </form>
+    </section>`;
+  $('#reg-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const r = await api('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: fd.get('email'),
+          password: fd.get('password'),
+          invite_code: fd.get('invite_code'),
+          display_name: fd.get('display_name') || ''
+        })
+      });
+      AUTH.user = r.user;
+      renderNavAuth();
+      toast('注册成功', 'ok');
+      location.hash = '#/';
+      route();
+    } catch (err) { toast(err.message, 'err'); }
+  });
+}
+
+async function pageAdmin(view) {
+  view.innerHTML = `
+    <div class="page-head"><h1>开发者后台</h1><div class="page-sub">用户治理 · 邀请码 · 系统状态 · 全局配置</div></div>
+    <div class="tabs">
+      <div class="tab active" data-tab="users">用户</div>
+      <div class="tab" data-tab="invites">邀请码</div>
+      <div class="tab" data-tab="system">系统</div>
+      <div class="tab" data-tab="settings">全局配置</div>
+    </div>
+    <div id="admin-body"></div>`;
+  $$('.tabs .tab').forEach(t => t.addEventListener('click', () => {
+    $$('.tabs .tab').forEach(x => x.classList.remove('active'));
+    t.classList.add('active');
+    adminTab(t.dataset.tab);
+  }));
+  await adminTab('users');
+}
+
+async function adminTab(tab) {
+  const body = $('#admin-body');
+  body.innerHTML = '<div class="loading">加载中…</div>';
+  try {
+    if (tab === 'users') {
+      const r = await api('/api/admin/users');
+      body.innerHTML = `<div class="card"><div class="tbl-wrap"><table class="tbl">
+        <thead><tr><th>ID</th><th>邮箱</th><th>角色</th><th>状态</th><th class="num">策略</th><th>注册</th><th>最近登录</th><th>操作</th></tr></thead>
+        <tbody>${(r.users || []).map(u => `<tr>
+          <td>${u.id}</td><td>${esc(u.email)}</td>
+          <td>${u.role === 'admin' ? '<span class="badge on">admin</span>' : 'user'}</td>
+          <td>${u.status === 'active' ? '<span class="ok">正常</span>' : '<span class="bad">封禁</span>'}</td>
+          <td class="num">${u.strategy_count}</td>
+          <td>${esc(u.created_at || '')}</td><td>${esc(u.last_login_at || '—')}</td>
+          <td>
+            ${u.status === 'active'
+              ? `<button class="btn danger sm" data-ban="${u.id}">封禁</button>`
+              : `<button class="btn warn sm" data-unban="${u.id}">解封</button>`}
+            <button class="btn ghost sm" data-reset="${u.id}">重置密码</button>
+          </td></tr>`).join('')}</tbody></table></div></div>`;
+      body.onclick = async (e) => {
+        const ban = e.target.closest('[data-ban]'), unban = e.target.closest('[data-unban]'), reset = e.target.closest('[data-reset]');
+        try {
+          if (ban) { await api('/api/admin/users/' + ban.dataset.ban + '/ban', { method: 'POST' }); toast('已封禁', 'ok'); adminTab('users'); }
+          else if (unban) { await api('/api/admin/users/' + unban.dataset.unban + '/unban', { method: 'POST' }); toast('已解封', 'ok'); adminTab('users'); }
+          else if (reset) {
+            const r = await api('/api/admin/users/' + reset.dataset.reset + '/reset_password', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+            });
+            prompt('临时密码（仅显示一次）', r.temporary_password || '');
+            adminTab('users');
+          }
+        } catch (err) { toast(err.message, 'err'); }
+      };
+    } else if (tab === 'invites') {
+      const r = await api('/api/admin/invite-codes');
+      body.innerHTML = `
+        <div class="card">
+          <div class="form-actions">
+            <button class="btn primary sm" id="inv-new">生成邀请码</button>
+            <label class="hint-text">有效期(天) <input id="inv-days" type="number" value="7" min="1" style="width:70px;background:var(--bg2);border:1px solid var(--border2);color:var(--text);border-radius:8px;padding:6px;"></label>
+          </div>
+          <div class="tbl-wrap" style="margin-top:12px;"><table class="tbl">
+            <thead><tr><th>邀请码</th><th>创建</th><th>过期</th><th>状态</th><th>使用者</th><th>操作</th></tr></thead>
+            <tbody>${(r.invite_codes || []).map(i => `<tr>
+              <td><code>${esc(i.code)}</code></td>
+              <td>${esc(i.created_at || '')}</td><td>${esc(i.expires_at || '')}</td>
+              <td>${i.used_by ? '<span class="muted">已使用</span>' : (i.revocable ? '<span class="ok">可用</span>' : '—')}</td>
+              <td>${esc(i.used_by_email || '—')}</td>
+              <td>${i.revocable ? `<button class="btn danger sm" data-revoke="${esc(i.code)}">作废</button>` : ''}</td>
+            </tr>`).join('')}</tbody></table></div>
+        </div>`;
+      $('#inv-new').addEventListener('click', async () => {
+        try {
+          const days = Number($('#inv-days').value) || 7;
+          const r = await api('/api/admin/invite-codes', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ expires_days: days })
+          });
+          toast('已生成: ' + r.code, 'ok');
+          adminTab('invites');
+        } catch (err) { toast(err.message, 'err'); }
+      });
+      body.onclick = async (e) => {
+        const rev = e.target.closest('[data-revoke]');
+        if (!rev) return;
+        try {
+          await api('/api/admin/invite-codes/' + encodeURIComponent(rev.dataset.revoke) + '/revoke', { method: 'POST' });
+          toast('已作废', 'ok');
+          adminTab('invites');
+        } catch (err) { toast(err.message, 'err'); }
+      };
+    } else if (tab === 'system') {
+      const r = await api('/api/admin/system');
+      body.innerHTML = `
+        <div class="stat-grid">
+          <div class="stat"><div class="k">用户</div><div class="v">${r.counts.users}</div><div class="s">管理员 ${r.counts.admins} · 策略 ${r.counts.strategies}</div></div>
+          <div class="stat"><div class="k">数据源</div><div class="v ${r.ws.connected ? 'ok' : 'bad'}">${r.ws.connected ? '已连接' : '断开'}</div><div class="s">${esc(r.ws.error || '')}</div></div>
+          <div class="stat"><div class="k">推送</div><div class="v">${r.metrics.push_ok || 0}/${r.metrics.push_total || 0}</div><div class="s">失败 ${r.metrics.push_fail || 0}</div></div>
+          <div class="stat"><div class="k">引擎延迟</div><div class="v">${fmt(r.metrics.engine_latency_ms_avg, 2)} ms</div><div class="s">EEW ${r.metrics.eew_messages || 0}</div></div>
+        </div>
+        <div class="card"><h2>原始状态</h2><pre class="hint-text" style="white-space:pre-wrap;">${esc(JSON.stringify(r, null, 2))}</pre></div>`;
+    } else if (tab === 'settings') {
+      const r = await api('/api/admin/settings');
+      const eng = r.engine || {};
+      body.innerHTML = `
+        <div class="card">
+          <div class="hint-text" style="margin-bottom:12px;">修改引擎可调参数并立即生效（写入 engine_config.json）。环境变量仍优先。</div>
+          <form id="settings-form" class="form-grid" style="grid-template-columns:1fr 1fr 1fr;">
+            ${Object.keys(eng).map(k => `<div class="fg"><label>${esc(k)}</label><input name="${esc(k)}" value="${esc(eng[k])}"></div>`).join('')}
+            <div class="form-actions" style="grid-column:1/-1;"><button class="btn primary" type="submit">保存并热更新</button></div>
+          </form>
+        </div>`;
+      $('#settings-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const settings = {};
+        for (const [k, v] of fd.entries()) {
+          const s = String(v).trim();
+          if (s === '') continue;
+          if (s === 'true') settings[k] = true;
+          else if (s === 'false') settings[k] = false;
+          else if (s !== '' && !isNaN(Number(s)) && !/^0[^.]/.test(s)) settings[k] = Number(s);
+          else settings[k] = s;
+        }
+        try {
+          await api('/api/admin/settings', {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ settings })
+          });
+          toast('已保存并应用', 'ok');
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    }
+  } catch (e) {
+    body.innerHTML = '<div class="error-box">' + esc(e.message || e) + '</div>';
+  }
+}
+
 /* ================= 启动 ================= */
 window.addEventListener('hashchange', route);
-route();
+loadMe().finally(() => route());

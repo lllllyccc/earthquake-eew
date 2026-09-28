@@ -13,12 +13,15 @@ import traceback
 import sys
 from urllib.parse import urlencode
 from websocket import create_connection
-from fastapi import FastAPI, Form
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import intensity_engine as engine_module
+import auth as auth_module
+import db as db_module
+import account_api
 from intensity_engine import (
     estimate_intensity as engine_estimate_intensity,
     grid_intensity as engine_grid_intensity,
@@ -69,51 +72,78 @@ ws_metrics = {}  # 从 ws_server 同步的运行时指标
 processed_events = set()
 MAX_PROCESSED_EVENTS = 1000
 
-# ==================== 1. 配置读写逻辑 ====================
+# ==================== 1. 配置读写逻辑（SQLite 多租户策略） ====================
+_config_cache = {"ts": 0.0, "data": []}
+_CONFIG_CACHE_TTL = 2.0
+
+
+def _invalidate_config_cache():
+    _config_cache["ts"] = 0.0
+
+
 def load_config():
-    default = [
-        {
-            "id": 1, 
-            "name": "攀枝花东区 (微震轻感)", 
-            "MY_LAT": 26.57, 
-            "MY_LNG": 101.71, 
-            "MIN_INTENSITY": 1.0, 
-            "MAX_INTENSITY": 2.9,
-            "MAX_DISTANCE_KM": 1000.0,
-            "SOUND_TYPE": "electronic",
-            "CALL_DURATION": "0",
-            "PUSH_URL": "",
-            "PANEL_URL": "",
-            "EQLIST_FALLBACK": False
-        }
-    ]
-    with _config_lock:
-        if os.path.exists(CONFIG_PATH):
-            try:
-                with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
-                    cfg = json.load(f)
-                    for c in cfg:
-                        if "MAX_INTENSITY" not in c:
-                            c["MAX_INTENSITY"] = 12.0
-                        if "MAX_DISTANCE_KM" not in c:
-                            c["MAX_DISTANCE_KM"] = 1000.0
-                        c.setdefault("PANEL_URL", "")
-                        c.setdefault("EQLIST_FALLBACK", False)
-                    return cfg
-            except Exception as e:
-                logger.error("读取配置文件失败: %s", e)
-        return default
+    """返回预警链路兼容的策略列表（全部活跃用户）。写操作后 2s 内自动刷新。"""
+    now = time.time()
+    if now - _config_cache["ts"] < _CONFIG_CACHE_TTL and _config_cache["data"] is not None:
+        return _config_cache["data"]
+    try:
+        data = db_module.strategies_legacy()
+    except Exception as e:
+        logger.error("读取策略配置失败: %s", e)
+        data = _config_cache.get("data") or []
+    _config_cache["data"] = data
+    _config_cache["ts"] = now
+    return data
+
 
 def save_config(config_data):
-    with _config_lock:
-        try:
-            # 原子写：先落临时文件再替换，避免进程中断留下半截 config
-            tmp_path = CONFIG_PATH + ".tmp"
-            with open(tmp_path, 'w', encoding='utf-8') as f:
-                json.dump(config_data, f, indent=4, ensure_ascii=False)
-            os.replace(tmp_path, CONFIG_PATH)
-        except Exception as e:
-            logger.error("保存配置文件失败: %s", e)
+    """兼容旧接口：整体替换仅用于迁移；运行期请走 /api/strategies。"""
+    logger.warning("save_config 已弃用（请使用策略 API），忽略写入")
+
+
+def migrate_legacy_config():
+    """将旧 config.json 策略迁入 admin 账号，并备份原文件。"""
+    if not os.path.exists(CONFIG_PATH):
+        return
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            cfgs = json.load(f)
+        if not isinstance(cfgs, list) or not cfgs:
+            os.replace(CONFIG_PATH, CONFIG_PATH + ".migrated")
+            return
+        # 已有策略则视为已迁移
+        if db_module.list_strategies():
+            os.replace(CONFIG_PATH, CONFIG_PATH + ".migrated")
+            return
+        admin = db_module.get_user_by_email(os.environ.get("EEW_ADMIN_EMAIL", "admin@localhost"))
+        if admin is None:
+            # bootstrap 在 init 时已建 admin；再兜底查第一个 admin
+            for u in db_module.list_users():
+                if u["role"] == "admin":
+                    admin = db_module.get_user(u["id"])
+                    break
+        if admin is None:
+            logger.error("迁移旧配置失败：找不到管理员账号")
+            return
+        for c in cfgs:
+            db_module.create_strategy(admin["id"], {
+                "name": c.get("name", ""),
+                "lat": c.get("MY_LAT", 0),
+                "lng": c.get("MY_LNG", 0),
+                "min_intensity": c.get("MIN_INTENSITY", 1.0),
+                "max_intensity": c.get("MAX_INTENSITY", 12.0),
+                "max_distance": c.get("MAX_DISTANCE_KM", 1000.0),
+                "sound": c.get("SOUND_TYPE", "electronic"),
+                "call": str(c.get("CALL_DURATION", "0")),
+                "push_url": c.get("PUSH_URL", ""),
+                "panel_url": c.get("PANEL_URL", ""),
+                "eqlist_fallback": bool(c.get("EQLIST_FALLBACK", False)),
+            })
+        os.replace(CONFIG_PATH, CONFIG_PATH + ".migrated")
+        _invalidate_config_cache()
+        logger.info("已迁移 %d 条旧策略到管理员账号", len(cfgs))
+    except Exception as e:
+        logger.error("迁移旧配置失败: %s", e)
 
 # ==================== 2. 核心计算与烈度区间判定 ====================
 P_WAVE_SPEED = 6.0
@@ -669,12 +699,19 @@ app = FastAPI()
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
+app.include_router(account_api.router)
 _index_html_cache = {"ts": 0.0, "html": None}
 
 
 @app.on_event("startup")
 def _start_background_threads():
     """后台线程已移至 ws_server.py 独立进程运行"""
+    db_module.init_db()
+    msg = auth_module.ensure_bootstrap_admin()
+    if msg:
+        logger.warning(msg)
+        print(msg, flush=True)
+    migrate_legacy_config()
     # USGS 机制解延迟更新（本进程的面板/网格计算也要用到，独立注册一份）
     start_usgs_mech_poller(
         engine_module,
@@ -724,8 +761,11 @@ def update_ws_status(data: WsStatusUpdate):
     return {"ok": True}
 
 @app.get("/api/config")
-def api_config():
-    """ws_server 通过此接口读取监控配置"""
+def api_config(request: Request):
+    """ws_server 内部读取监控配置（仅本机回环，含推送密钥）"""
+    host = request.client.host if request.client else ""
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(status_code=403, detail="仅允许本机访问")
     return load_config()
 
 # ==== 原有 API ====
@@ -771,13 +811,14 @@ def api_metrics():
 
 
 @app.get("/api/intensity_grid")
-def api_intensity_grid(mag: float, lat: float, lng: float, depth: float = 0,
+def api_intensity_grid(request: Request, mag: float, lat: float, lng: float, depth: float = 0,
                        lat1: float = None, lng1: float = None,
                        lat2: float = None, lng2: float = None,
                        res_km: float = 10.0, half_deg: float = 3.0, academic: int = 0):
     """网格化烈度批量计算（GB18306-2015 四分区衰减 + GB/T 17742-2020 仪器烈度）。
     不传 lat1/lng1/lat2/lng2 时按动态剪枝边界生成（M<7 圆形；M>=7 沿破裂走向膨胀矩形）。
     网格点数上限 40000，超出自动调粗分辨率，防止内存/响应超限。"""
+    auth_module.require_user(request)
     try:
         if None in (lat1, lng1, lat2, lng2):
             lat1, lng1, lat2, lng2 = engine_prune_bounds(mag, lat, lng, depth)
@@ -838,7 +879,8 @@ def _json_safe(obj):
 
 
 @app.get("/api/engine/params")
-def api_engine_params():
+def api_engine_params(request: Request):
+    auth_module.require_user(request)
     try:
         return {"params": engine_params()}
     except Exception as e:
@@ -846,10 +888,11 @@ def api_engine_params():
 
 
 @app.get("/api/engine/detail")
-def api_engine_detail(mag: float, lat: float, lng: float, tlat: float, tlng: float,
+def api_engine_detail(request: Request, mag: float, lat: float, lng: float, tlat: float, tlng: float,
                       depth: float = 0, vs30: float = 0, event_time: float = 0,
                       report_no: int = 0, is_final: int = 0, academic: int = 0):
     """单点完整计算链路（算法实验室展示用）。"""
+    auth_module.require_user(request)
     try:
         res = engine_estimate_intensity(
             mag, lat, lng, depth or 0, tlat, tlng,
@@ -866,7 +909,8 @@ def api_engine_detail(mag: float, lat: float, lng: float, tlat: float, tlng: flo
 
 
 @app.get("/api/engine/candidates")
-def api_engine_candidates(lat: float, lng: float, mag: float = 7.0):
+def api_engine_candidates(request: Request, lat: float, lng: float, mag: float = 7.0):
+    auth_module.require_user(request)
     try:
         cands = engine_module.candidates_for(lat, lng, mag=mag)
         wstrike = None
@@ -922,7 +966,8 @@ def api_events(limit: int = 100, min_mag: float = 0, triggered_only: int = 0):
 
 
 @app.get("/api/ws_logs")
-def api_ws_logs(level: str = "all", limit: int = 300):
+def api_ws_logs(request: Request, level: str = "all", limit: int = 300):
+    auth_module.require_user(request)
     lines = []
     if os.path.exists(WS_LOG_PATH):
         try:
@@ -1117,19 +1162,21 @@ def _serve_index_page():
 
 
 @app.get("/push_status")
-def push_server_status():
-    ok, msg = _push_server_status()
+def push_server_status(request: Request):
+    user = auth_module.require_user(request)
+    ok, msg = _push_server_status(user["id"])
     return HTMLResponse(f'<script>alert("{escape(msg)}");window.location.href="/";</script>')
 
 
 @app.get("/api/push_status")
-def api_push_status():
-    ok, msg = _push_server_status()
+def api_push_status(request: Request):
+    user = auth_module.require_user(request)
+    ok, msg = _push_server_status(user["id"])
     return {"success": ok, "msg": msg}
 
 
-def _push_server_status():
-    cfgs = load_config()
+def _push_server_status(user_id=None):
+    cfgs = db_module.strategies_legacy(user_id) if user_id is not None else load_config()
     if not cfgs:
         return False, "推送失败：未配置任何监控策略！"
     unique_urls = set()
@@ -1161,60 +1208,8 @@ def _push_server_status():
     return False, "推送失败，请检查 PUSH API 配置！"
 
 
-@app.post("/update/{loc_id}")
-def update_loc(loc_id: int, lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...), panel_url: str = Form(""), name: str = Form(None), eqlist_fallback: str = Form("off")):
-    cfgs = load_config()
-    for c in cfgs:
-        if c["id"] == loc_id:
-            if name is not None and name.strip():
-                c["name"] = name.strip()
-            c["MY_LAT"] = lat
-            c["MY_LNG"] = lng
-            c["MIN_INTENSITY"] = min_intensity
-            c["MAX_INTENSITY"] = max_intensity
-            c["MAX_DISTANCE_KM"] = max_distance
-            c["SOUND_TYPE"] = sound
-            c["CALL_DURATION"] = call
-            c["PUSH_URL"] = push_url
-            c["PANEL_URL"] = panel_url
-            c["EQLIST_FALLBACK"] = eqlist_fallback == "on"
-            break
-    save_config(cfgs)
-    return HTMLResponse(f'<script>alert("{escape("当前策略配置更新成功！")}");window.location.href="/";</script>')
+# 旧表单路由 /add /update /delete /test 已移除：策略管理统一走 /api/strategies*（JSON + 会话鉴权）
 
-@app.post("/add")
-def add_loc(name: str = Form(...), lat: float = Form(...), lng: float = Form(...), min_intensity: float = Form(...), max_intensity: float = Form(...), max_distance: float = Form(...), sound: str = Form(...), call: str = Form(...), push_url: str = Form(...), panel_url: str = Form(""), eqlist_fallback: str = Form("off")):
-    cfgs = load_config()
-    new_id = max([c["id"] for c in cfgs]) + 1 if cfgs else 1
-    cfgs.append({
-        "id": new_id, "name": name, "MY_LAT": lat, "MY_LNG": lng,
-        "MIN_INTENSITY": min_intensity, "MAX_INTENSITY": max_intensity, "MAX_DISTANCE_KM": max_distance,
-        "SOUND_TYPE": sound, "CALL_DURATION": call, "PUSH_URL": push_url, "PANEL_URL": panel_url,
-        "EQLIST_FALLBACK": eqlist_fallback == "on"
-    })
-    save_config(cfgs)
-    logger.info("新增监控策略: %s (ID: %d)", name, new_id)
-    return RedirectResponse(url="/", status_code=303)
-
-@app.get("/delete/{loc_id}")
-def delete_loc(loc_id: int):
-    cfgs = load_config()
-    deleted = [c for c in cfgs if c["id"] == loc_id]
-    cfgs = [c for c in cfgs if c["id"] != loc_id]
-    save_config(cfgs)
-    if deleted:
-        logger.info("删除监控策略: %s (ID: %d)", deleted[0]["name"], loc_id)
-    return RedirectResponse(url="/", status_code=303)
-
-@app.get("/test/{loc_id}")
-def test_loc(loc_id: int):
-    cfgs = load_config()
-    for c in cfgs:
-        if c["id"] == loc_id:
-            success = trigger_bark_alert(location="[策略测试]", mag=6.0, intensity=(c["MIN_INTENSITY"] + c["MAX_INTENSITY"])/2 if c["MAX_INTENSITY"] < 12 else c["MIN_INTENSITY"], countdown=12, loc_cfg=c, is_test=True)
-            alert_msg = f"【{c['name']}】分级策略测试已发送，请查收！" if success else "发送失败！"
-            return HTMLResponse(f'<script>alert("{escape(alert_msg)}");window.location.href="/";</script>')
-    return RedirectResponse(url="/", status_code=303)
 
 EVENT_PAGE_HTML = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1384,9 +1379,10 @@ def view_ws_logs(level: str = "all"):
 
 
 @app.get("/api/map_data")
-def api_map_data():
+def api_map_data(request: Request):
     devices = []
-    cfgs = load_config()
+    user = auth_module.current_user(request)
+    cfgs = db_module.strategies_legacy(user["id"]) if user is not None else []
     for c in cfgs:
         devices.append({
             "name": c.get("name", ""),
