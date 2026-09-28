@@ -1,14 +1,20 @@
 ---
 feature: account-system
-status: in-progress
+status: delivered
 updated: 2026-02-14
 branch: feat/account-system
-commits: 
+commits: 504c8e6..1a1fffa
 ---
 
 # 账号机制与开发者后台（多租户公共服务）
 
 ## Report
+
+**What was built** — 单实例多租户公共服务：邀请码注册 + 邮箱/密码（PBKDF2 200k）+ 会话 Cookie；SQLite 五表（users/sessions/invite_codes/strategies/app_settings）；游客只读公开内容，登录用户管理本人策略并使用算法实验室，开发者 admin 具备用户治理、邀请码、系统状态与引擎参数热改。旧 `config.json` 策略经全成全败事务迁入 admin 并备份；`ws_server`/`status_reporter` 优先直读 SQLite；内部接口（`/api/config`、`/api/ws_status`）改为回环 + `X-EEW-Internal-Token` 双检，防同机反代泄露 Bark 密钥。前端含登录/注册/个人策略/管理后台。
+
+**Verification** — `python -m unittest tests.test_account tests.test_account_http tests.test_account_migrate`（22 PASS）；`python tests/regression.py`（全过）；`python tests/regression_wide.py`（全过）。独立审查两轮：critical（迁移丢配置、注册竞态）与 major（限速绕过、status 断链、GET 状态变更、内部接口鉴权）已修复并复审确认。
+
+**Journey log** — 1) 环境禁止 `git worktree add`，改在主检出开 `feat/account-system` 分支（非默认 worktree）。2) 首版迁移用「库中已有策略」当完成标记，部分失败会丢 config.json，改为 `legacy_config_migrated` 标记 + 原子批量插入。3) 注册先建用户后占邀请码存在并发孤儿账号，改为 `BEGIN IMMEDIATE` 事务。4) 仅靠 `request.client.host` 回环无法防同机反代，补内部令牌。5) 测试模块共享 `db` 连接导致串测，增加 `db.rebind()`。
 
 ## [S1] Problem
 
@@ -132,7 +138,9 @@ app_settings(
 | GET | `/api/admin/system` | 指标、数据源、推送/引擎延迟（复用现有 `_metrics`） |
 | GET/PUT | `/api/admin/settings` | 全局配置读/热改（写 `app_settings` 并触发引擎 reload） |
 
-旧表单接口 `/add` `/update/{loc_id}` `/delete/{loc_id}` `/test/{loc_id}`：改为登录 + 归属校验后兼容，或直接删除并统一走 `/api/strategies*`（**删除旧接口**，前端一次性切到 JSON API，避免 CSRF 面扩大）。
+旧表单接口 `/add` `/update/{loc_id}` `/delete/{loc_id}` `/test/{loc_id}`：已删除，前端统一走 `/api/strategies*` JSON API。
+
+状态变更接口均为 POST（含 `/api/push_status`）。`/api/config` 与 `/api/ws_status` 仅供本机采集进程使用：回环来源 **且** 请求头 `X-EEW-Internal-Token`（`EEW_INTERNAL_TOKEN` 或 `data/internal_token`）。
 
 ### [S2.5] 前端
 
@@ -153,8 +161,8 @@ app_settings(
 
 1. 启动时若 `users` 表不存在则建表。
 2. 若尚无 admin：读取环境变量 `EEW_ADMIN_EMAIL` / `EEW_ADMIN_PASSWORD` 创建；皆缺则生成随机临时管理员并写入日志（便于首次登录后改密）。
-3. 若存在旧 `config.json` 且策略尚未迁移：创建/找到 admin 账号，将其全部策略插入 `strategies`，迁移成功后将原文件改名为 `config.json.migrated`（保留备份）。
-4. 预警线程策略列表改为从 DB 读取（内存缓存，写操作后失效），`save_config` 对策略部分弃用。
+3. 若存在旧 `config.json` 且 `app_settings.legacy_config_migrated` 未置位：将全部策略**原子**迁入 admin（全成全败），成功后原文件改名 `config.json.migrated`；失败保留 `config.json` 供重试。
+4. 预警/采集/状态上报改为从 DB 读取活跃策略（内存短缓存），`save_config` 弃用。
 
 ### [S2.8] 测试边界
 
@@ -174,10 +182,10 @@ app_settings(
 
 ## Tasks
 
-- [ ] T1: SQLite 数据层与建表/迁移（users/sessions/invite_codes/strategies/app_settings + 旧 config 迁移） — acceptance: 空库首次启动自动建表并创建 admin；旧 config.json 策略迁入 strategies 且文件改名备份 (covers: S2.3, S2.7)
-- [ ] T2: 密码与会话模块（PBKDF2、登录/注册/登出、中间件注入 current_user） — acceptance: 注册需有效邀请码；登录后受保护接口可访问，登出后 401；封禁用户立即 401 (covers: S2.2, S2.6; depends: T1)
-- [ ] T3: 策略 API 按用户隔离并移除旧表单路由 — acceptance: 用户仅能 CRUD 本人策略；他人/游客对策略写操作 401/403；GET 响应隐藏他人 push_url (covers: S2.4, S2.6; depends: T2)
-- [ ] T4: 管理员 API（用户治理、邀请码、系统状态、全局配置热改） — acceptance: 非 admin 调用管理路由 403；封禁/解封/重置密码/邀请码生成/作废可用；PUT settings 后引擎参数读取为新值 (covers: S2.4, S2.1; depends: T2)
-- [ ] T5: 预警触发改为读 DB 全量活跃策略 — acceptance: 新建用户策略后无需重启即可参与触发；banned 用户策略不触发；现有回归测试通过 (covers: S2.3, S2.7; depends: T3)
-- [ ] T6: 前端登录/注册/个人策略页与管理员后台页 — acceptance: 浏览器可走通注册→登录→增删策略→登出；admin 可见管理页且 guest 不可见 (covers: S2.5; depends: T3, T4)
-- [ ] T7: 单测补齐与回归/手工验证 — acceptance: 新增鉴权/迁移/归属单测全部通过；regression 与 regression_wide 通过或仅存 PRE-EXISTING 失败 (covers: S2.8; depends: T5, T6)
+- [x] T1: SQLite 数据层与建表/迁移（users/sessions/invite_codes/strategies/app_settings + 旧 config 迁移） — acceptance: 空库首次启动自动建表并创建 admin；旧 config.json 策略迁入 strategies 且文件改名备份 (covers: S2.3, S2.7)
+- [x] T2: 密码与会话模块（PBKDF2、登录/注册/登出、中间件注入 current_user） — acceptance: 注册需有效邀请码；登录后受保护接口可访问，登出后 401；封禁用户立即 401 (covers: S2.2, S2.6; depends: T1)
+- [x] T3: 策略 API 按用户隔离并移除旧表单路由 — acceptance: 用户仅能 CRUD 本人策略；他人/游客对策略写操作 401/403；GET 响应隐藏他人 push_url (covers: S2.4, S2.6; depends: T2)
+- [x] T4: 管理员 API（用户治理、邀请码、系统状态、全局配置热改） — acceptance: 非 admin 调用管理路由 403；封禁/解封/重置密码/邀请码生成/作废可用；PUT settings 后引擎参数读取为新值 (covers: S2.4, S2.1; depends: T2)
+- [x] T5: 预警触发改为读 DB 全量活跃策略 — acceptance: 新建用户策略后无需重启即可参与触发；banned 用户策略不触发；现有回归测试通过 (covers: S2.3, S2.7; depends: T3)
+- [x] T6: 前端登录/注册/个人策略页与管理员后台页 — acceptance: 浏览器可走通注册→登录→增删策略→登出；admin 可见管理页且 guest 不可见 (covers: S2.5; depends: T3, T4)
+- [x] T7: 单测补齐与回归/手工验证 — acceptance: 新增鉴权/迁移/归属单测全部通过；regression 与 regression_wide 通过或仅存 PRE-EXISTING 失败 (covers: S2.8; depends: T5, T6)
