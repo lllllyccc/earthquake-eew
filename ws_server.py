@@ -39,6 +39,16 @@ MONITOR_PORT = int(os.environ.get("EEW_PORT", "8090"))
 CONFIG_PATH = os.path.expanduser("~/earthquake-eew/config.json")
 LOG_PATH = os.path.expanduser("~/earthquake-eew/ws_connection.log")
 
+
+def _internal_headers():
+    """monitor 内部接口令牌，防同机反代伪造回环来源。"""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import db as db_module
+        return {"X-EEW-Internal-Token": db_module.internal_token()}
+    except Exception:
+        return {}
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -94,7 +104,8 @@ def _status_report_worker():
             continue
         for attempt in range(5):
             try:
-                requests.post(f"http://127.0.0.1:{MONITOR_PORT}/api/ws_status", json=data, timeout=5)
+                requests.post(f"http://127.0.0.1:{MONITOR_PORT}/api/ws_status", json=data, timeout=5,
+                              headers=_internal_headers())
                 break
             except Exception:
                 if attempt < 4:
@@ -126,7 +137,8 @@ class SharedState:
         except Exception:
             pass
         try:
-            r = requests.get(f"http://127.0.0.1:{MONITOR_PORT}/api/config", timeout=5)
+            r = requests.get(f"http://127.0.0.1:{MONITOR_PORT}/api/config", timeout=5,
+                             headers=_internal_headers())
             return r.json() if r.status_code == 200 else []
         except Exception:
             return []

@@ -43,6 +43,18 @@ class HttpAuthTest(unittest.TestCase):
         r = self.client.get("/api/config")
         self.assertEqual(r.status_code, 403)
 
+    def test_config_requires_internal_token(self):
+        from starlette.testclient import TestClient
+        c = TestClient(self.monitor.app, client=("127.0.0.1", 9), raise_server_exceptions=False)
+        r = c.get("/api/config")
+        self.assertEqual(r.status_code, 403)
+        r = c.get("/api/config", headers={"X-EEW-Internal-Token": "wrong"})
+        self.assertEqual(r.status_code, 403)
+        import db as dbmod
+        r = c.get("/api/config", headers={"X-EEW-Internal-Token": dbmod.internal_token()})
+        self.assertEqual(r.status_code, 200)
+        self.assertIsInstance(r.json(), list)
+
     def test_engine_requires_login(self):
         r = self.client.get("/api/engine/params")
         self.assertEqual(r.status_code, 401)

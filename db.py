@@ -108,6 +108,34 @@ def rebind(path: str) -> None:
     init_db()
 
 
+_INTERNAL_TOKEN_CACHE: str | None = None
+
+
+def internal_token() -> str:
+    """本机内部接口共享密钥（data/internal_token 或 EEW_INTERNAL_TOKEN）。
+    用于防止同机反代把 client 伪装成 127.0.0.1 后读取推送密钥。"""
+    global _INTERNAL_TOKEN_CACHE
+    env = os.environ.get("EEW_INTERNAL_TOKEN", "").strip()
+    if env:
+        return env
+    if _INTERNAL_TOKEN_CACHE:
+        return _INTERNAL_TOKEN_CACHE
+    token_path = os.path.join(os.path.dirname(DB_PATH), "internal_token")
+    try:
+        if os.path.exists(token_path):
+            with open(token_path, "r", encoding="utf-8") as f:
+                _INTERNAL_TOKEN_CACHE = f.read().strip()
+                return _INTERNAL_TOKEN_CACHE
+        import secrets as _secrets
+        _INTERNAL_TOKEN_CACHE = _secrets.token_urlsafe(32)
+        os.makedirs(os.path.dirname(token_path), exist_ok=True)
+        with open(token_path, "w", encoding="utf-8") as f:
+            f.write(_INTERNAL_TOKEN_CACHE)
+        return _INTERNAL_TOKEN_CACHE
+    except Exception:
+        return _INTERNAL_TOKEN_CACHE or "eew-internal"
+
+
 # ---------- users ----------
 def create_user(email: str, password_hash: str, password_salt: str,
                 role: str = "user", display_name: str = "") -> int:

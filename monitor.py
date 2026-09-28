@@ -6,6 +6,7 @@ import os
 import time
 import logging
 import threading
+import hmac
 from html import escape
 from datetime import datetime
 import socket
@@ -750,10 +751,19 @@ def _require_loopback(request: Request) -> None:
         raise HTTPException(status_code=403, detail="仅允许本机访问")
 
 
+def _require_internal(request: Request) -> None:
+    """回环 + 内部令牌双检：防同机反代把外网请求伪造成 127.0.0.1。"""
+    _require_loopback(request)
+    token = request.headers.get("x-eew-internal-token") or request.query_params.get("token") or ""
+    expected = db_module.internal_token()
+    if not expected or not hmac.compare_digest(token, expected):
+        raise HTTPException(status_code=403, detail="内部令牌无效")
+
+
 @app.post("/api/ws_status")
 def update_ws_status(data: WsStatusUpdate, request: Request):
-    """ws_server 通过此接口更新共享状态（仅本机回环）"""
-    _require_loopback(request)
+    """ws_server 通过此接口更新共享状态（仅本机+内部令牌）"""
+    _require_internal(request)
     d = data.model_dump(exclude_none=True)
     key_map = {
         "ws_connected": "connected",
@@ -777,10 +787,9 @@ def update_ws_status(data: WsStatusUpdate, request: Request):
 
 @app.get("/api/config")
 def api_config(request: Request):
-    """ws_server 内部读取监控配置（仅本机回环，含推送密钥）。
-    注意：同机反代会把 client 变成回环地址，外部应勿将此路径反代出去；
-    采集侧优先直接读 SQLite（见 ws_server.SharedState.get_config）。"""
-    _require_loopback(request)
+    """ws_server 内部读取监控配置（回环+内部令牌，含推送密钥）。
+    采集侧优先直接读 SQLite；此接口仅作兼容回退，须带 X-EEW-Internal-Token。"""
+    _require_internal(request)
     return load_config()
 
 # ==== 原有 API ====
