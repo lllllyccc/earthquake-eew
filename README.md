@@ -161,7 +161,7 @@ earthquake-eew/
 
 - [Algorithm paper (Chinese)](PAPER-地震预警烈度估算方法.md): full formulas and validation for attenuation/source geometry/site/σ
 - [Deployment guide](DEPLOY.md) / [部署文档（中文）](DEPLOY_CN.md)
-- [Work log (Chinese)](WORKLOG-2026-08-01.md): algorithm iterations and verification records
+- [Work log (Chinese)](docs/history/WORKLOG-2026-08-01.md): algorithm iterations and verification records
 
 ## License
 

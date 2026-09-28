@@ -1,53 +1,51 @@
-# 排除虚拟环境目录
+# 虚拟环境与缓存
 venv/
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 
-# 排除包含你个人经纬度、PUSH API Key 的配置文件
+# 个人配置与密钥
 config.json
+engine_config.json
 
-# 运行期日志不入库
+# 运行期数据 / 日志 / 事件
 *.log
-
-# Vs30 build artifacts (global model built once on server; borehole grid committed)
-data/vs30_china.bin
+*.tmp
+data/app.db
+data/app.db-*
+data/internal_token
 data/*.sqlite
-
-# 实测台站对照库：实时事件预测快照（运行时追加，不入库）
+data/vs30_china.bin
 data/station_predictions.jsonl
-
-# USGS ShakeMap stationlist 原始缓存（批量导入器一次性产物，不入库）
 data/raw/
-
-# 运行时事件记录（服务器工作树即运行目录，防止 push.bat 误提交）
 earthquake_events.json
 earthquake_events.json.tmp
 
-# 陈旧副本与临时脚本（架构已拆分为 monitor.py + ws_server.py，以下均为历史遗留）
-monitor_server.py
-monitor_server.py.backup
-monitor.py.backup
+# 陈旧副本与备份
 *.backup
+monitor_server.py
 
-# 本机会话/工作笔记（含完整代码会话，不入库）
+# 本机会话 / 工作笔记（含完整代码会话，不入库）
 session-*.md
 .workbuddy/
 .mimocode/
 next-step*.md
 WORKLOG-*.md
 
-# 引擎本地配置（各环境自行维护）
-engine_config.json
-
-# vendored 参考仓库与本机一次性脚本（不入库）
+# vendored 参考仓库与本机一次性脚本
 earthquake-alert-main/
 fix_monitor.py
 fix_startup.py
 test_wolfx_ws.py
 test_import.py
 
-# ��ȫ���/��챨�棨�����ֲ��裬����ⲻ��й��
+# 安全审计 / 侦察报告（含复现步骤，不入库不外泄）
 docs/private/
 tools/guest_recon.py
 tools/guest_followup.py
+
+# 临时补丁脚本
+_patch_*.py
+_fix_*.py
+_add_ids.py

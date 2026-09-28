@@ -161,7 +161,7 @@ earthquake-eew/
 
 - [算法论文](PAPER-地震预警烈度估算方法.md)：衰减/震源几何/场地/σ 的完整公式与验证
 - [部署文档（中文）](DEPLOY_CN.md) / [Deployment (English)](DEPLOY.md)
-- [工作日志](WORKLOG-2026-08-01.md)：算法迭代与验证记录
+- [工作日志](docs/history/WORKLOG-2026-08-01.md)：算法迭代与验证记录
 
 ## 许可
 
