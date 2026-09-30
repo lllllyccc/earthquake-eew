@@ -126,6 +126,113 @@ function modal(html) {
   return mask;
 }
 
+/* ================= 地图选点 ================= */
+function openLocationPicker(opts) {
+  const o = opts || {};
+  const initLat = Number(o.lat);
+  const initLng = Number(o.lng);
+  const startLat = isFinite(initLat) && initLat ? initLat : 33;
+  const startLng = isFinite(initLng) && initLng ? initLng : 105;
+  const startZoom = (isFinite(initLat) && initLat) ? 7 : 4;
+  if (!window.L) { toast('Leaflet 未加载（CDN 不可用），无法地图选点', 'err'); return; }
+
+  const root = $('#modal-root');
+  root.innerHTML = '';
+  const mask = document.createElement('div');
+  mask.className = 'modal-mask';
+  mask.innerHTML = `<div class="modal picker-modal">
+    <div class="modal-head"><span class="t">地图选点</span><button class="modal-close">&times;</button></div>
+    <div class="modal-body">
+      <div class="picker-toolbar">
+        <input id="picker-q" type="text" placeholder="搜索地名，如：成都 / 攀枝花 / Kunming" />
+        <button class="btn sm" type="button" id="picker-search">搜索</button>
+      </div>
+      <div id="picker-hits" class="picker-hits"></div>
+      <div class="map-box picker-map-box"><div id="picker-map"></div></div>
+      <div class="picker-foot">
+        <div class="picker-coord" id="picker-coord">纬度 ${startLat.toFixed(5)} · 经度 ${startLng.toFixed(5)}</div>
+        <div class="picker-actions">
+          <button class="btn ghost sm" type="button" id="picker-cancel">取消</button>
+          <button class="btn primary sm" type="button" id="picker-ok">使用此位置</button>
+        </div>
+      </div>
+      <div class="hint-text">点击地图放置标记，也可拖动微调；搜索地名可快速定位。</div>
+    </div>
+  </div>`;
+  root.appendChild(mask);
+
+  let map = null;
+  let marker = null;
+  let picked = { lat: startLat, lng: startLng };
+  const coordEl = mask.querySelector('#picker-coord');
+  const hitsEl = mask.querySelector('#picker-hits');
+
+  const close = () => {
+    try { if (map) map.remove(); } catch (e) { /* 忽略 */ }
+    map = null;
+    mask.remove();
+  };
+  mask.addEventListener('click', e => {
+    if (e.target === mask || e.target.classList.contains('modal-close') || e.target.id === 'picker-cancel') close();
+  });
+
+  const setPicked = (lat, lng, pan) => {
+    picked = { lat: Number(lat), lng: Number(lng) };
+    coordEl.textContent = '纬度 ' + picked.lat.toFixed(5) + ' · 经度 ' + picked.lng.toFixed(5);
+    if (marker) marker.setLatLng([picked.lat, picked.lng]);
+    else marker = L.marker([picked.lat, picked.lng], { draggable: true }).addTo(map);
+    if (pan) map.setView([picked.lat, picked.lng], Math.max(map.getZoom(), 10));
+  };
+
+  requestAnimationFrame(() => {
+    map = L.map('picker-map').setView([startLat, startLng], startZoom);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap', maxZoom: 18
+    }).addTo(map);
+    setPicked(startLat, startLng, false);
+    map.on('click', e => setPicked(e.latlng.lat, e.latlng.lng, false));
+    marker.on('dragend', () => {
+      const p = marker.getLatLng();
+      setPicked(p.lat, p.lng, false);
+    });
+    setTimeout(() => map.invalidateSize(), 80);
+  });
+
+  const doSearch = async () => {
+    const q = mask.querySelector('#picker-q').value.trim();
+    if (!q) return;
+    hitsEl.innerHTML = '<div class="empty" style="padding:10px;">搜索中…</div>';
+    try {
+      const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&accept-language=zh&q=' + encodeURIComponent(q), {
+        headers: { 'Accept': 'application/json' }
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const list = await r.json();
+      if (!list.length) { hitsEl.innerHTML = '<div class="empty" style="padding:10px;">未找到结果</div>'; return; }
+      hitsEl.innerHTML = list.map((p, i) =>
+        `<button type="button" class="picker-hit" data-i="${i}">${esc(p.display_name)}</button>`
+      ).join('');
+      hitsEl.querySelectorAll('.picker-hit').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const p = list[Number(btn.dataset.i)];
+          setPicked(Number(p.lat), Number(p.lon), true);
+          hitsEl.innerHTML = '';
+        });
+      });
+    } catch (e) {
+      hitsEl.innerHTML = '<div class="empty" style="padding:10px;">搜索失败：' + esc(e.message || e) + '（可直接点击地图选点）</div>';
+    }
+  };
+  mask.querySelector('#picker-search').addEventListener('click', doSearch);
+  mask.querySelector('#picker-q').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); doSearch(); }
+  });
+  mask.querySelector('#picker-ok').addEventListener('click', () => {
+    if (typeof o.onConfirm === 'function') o.onConfirm(picked.lat, picked.lng);
+    close();
+  });
+}
+
 function renderMath(el) {
   if (window.renderMathInElement) {
     try {
@@ -227,6 +334,9 @@ async function pageDashboard(view) {
         <div class="fg" style="grid-column:1/-1;"><label>策略名称</label><input name="name" value="新策略" required></div>
         <div class="fg"><label>纬度</label><input type="number" step="0.0001" name="lat" value="26.57" required></div>
         <div class="fg"><label>经度</label><input type="number" step="0.0001" name="lng" value="101.71" required></div>
+        <div class="fg" style="grid-column:1/-1;"><label>监控位置</label>
+          <button class="btn ghost sm pick-loc-btn" type="button">📍 地图选点</button>
+        </div>
         <div class="fg"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="1.0" required></div>
         <div class="fg"><label>烈度上限</label><input type="number" step="0.1" name="max_intensity" value="12.0" required></div>
         <div class="fg"><label>距离上限 (km)</label><input type="number" step="10" name="max_distance" value="1000" required></div>
@@ -238,6 +348,9 @@ async function pageDashboard(view) {
         </div>
         <div class="fg"><label>eqlist 兜底</label>
           <select name="eqlist_fallback"><option value="off" selected>关闭</option><option value="on">开启</option></select>
+        </div>
+        <div class="fg"><label>启用策略</label>
+          <select name="enabled"><option value="on" selected>启用</option><option value="off">停用</option></select>
         </div>
         <div class="fg" style="grid-column:1/-1;"><label>Bark PUSH URL</label><input name="push_url" placeholder="https://api.day.app/REDACTED"></div>
         <div class="fg" style="grid-column:1/-1;"><label>详情页地址</label><input name="panel_url" placeholder="https://eew.example.com"></div>
@@ -302,7 +415,8 @@ async function pageDashboard(view) {
       route();
     } catch (err) { toast(err.message, 'err'); }
   });
-  $$('.strategy[data-id] .strategy-head').forEach(h => h.addEventListener('click', () => {
+  $$('.strategy[data-id] .strategy-head').forEach(h => h.addEventListener('click', e => {
+    if (e.target.closest('.switch') || e.target.closest('a') || e.target.closest('button')) return;
     const s = h.closest('.strategy');
     s.classList.toggle('open');
   }));
@@ -318,6 +432,63 @@ async function pageDashboard(view) {
       route();
     } catch (err) { toast(err.message, 'err'); }
   }));
+  wirePickLocButtons();
+  wireEnableToggles();
+}
+
+function wirePickLocButtons() {
+  $$('.pick-loc-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const form = btn.closest('form');
+      if (!form) return;
+      const latIn = form.querySelector('input[name="lat"]');
+      const lngIn = form.querySelector('input[name="lng"]');
+      openLocationPicker({
+        lat: Number(latIn && latIn.value),
+        lng: Number(lngIn && lngIn.value),
+        onConfirm: (lat, lng) => {
+          if (latIn) latIn.value = lat.toFixed(5);
+          if (lngIn) lngIn.value = lng.toFixed(5);
+          toast('已更新监控位置：' + lat.toFixed(4) + ', ' + lng.toFixed(4), 'ok');
+        }
+      });
+    });
+  });
+}
+
+function wireEnableToggles() {
+  $$('.strategy-toggle').forEach(input => {
+    input.addEventListener('change', async () => {
+      const id = input.dataset.id;
+      const on = input.checked;
+      input.disabled = true;
+      try {
+        await api('/api/strategies/' + id + '/enabled', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: on })
+        });
+        const card = input.closest('.strategy');
+        if (card) {
+          card.classList.toggle('disabled', !on);
+          const nameEl = card.querySelector('.strategy-head .name');
+          if (nameEl) {
+            const badge = nameEl.querySelector('.badge');
+            if (!on && !badge) nameEl.insertAdjacentHTML('beforeend', ' <span class="badge off">已停用</span>');
+            if (on && badge) badge.remove();
+          }
+          const sel = card.querySelector('form.strategy-form select[name="enabled"]');
+          if (sel) sel.value = on ? 'on' : 'off';
+        }
+        toast(on ? '策略已启用' : '策略已停用', 'ok');
+      } catch (e) {
+        input.checked = !on;
+        toast('切换失败：' + (e.message || e), 'err');
+      } finally {
+        input.disabled = false;
+      }
+    });
+  });
 }
 
 function formToStrategy(form) {
@@ -333,7 +504,8 @@ function formToStrategy(form) {
     call: String(fd.get('call') || '0'),
     push_url: fd.get('push_url') || '',
     panel_url: fd.get('panel_url') || '',
-    eqlist_fallback: fd.get('eqlist_fallback') === 'on'
+    eqlist_fallback: fd.get('eqlist_fallback') === 'on',
+    enabled: fd.get('enabled') !== 'off'
   };
 }
 
@@ -341,14 +513,19 @@ function strategyCard(c) {
   const safe = esc(c.name);
   const soundMap = { alarm: '防空警报', electronic: '电子音', normal: '普通通知' };
   const sound = soundMap[c.sound] || c.sound || '电子音';
+  const enabled = c.enabled !== false;
   return `
-  <div class="strategy" data-id="${c.id}">
+  <div class="strategy${enabled ? '' : ' disabled'}" data-id="${c.id}">
     <div class="strategy-head">
       <div>
-        <div class="name">${safe}</div>
+        <div class="name">${safe}${enabled ? '' : ' <span class="badge off">已停用</span>'}</div>
         <div class="meta">烈度 ${c.min_intensity}–${c.max_intensity} · 距离≤${c.max_distance || 1000}km · ${sound}${String(c.call) === '1' ? ' · 持续呼叫' : ''}${c.eqlist_fallback ? ' · ⚡兜底' : ''}</div>
       </div>
       <div class="ops">
+        <label class="switch" title="${enabled ? '点击停用该策略' : '点击启用该策略'}">
+          <input type="checkbox" class="strategy-toggle" data-id="${c.id}" ${enabled ? 'checked' : ''}>
+          <span class="slider"></span>
+        </label>
         <button class="btn warn sm" data-test="${c.id}">测试</button>
         <button class="btn danger sm" data-del="${c.id}">删除</button>
         <span class="chev">▾</span>
@@ -359,6 +536,9 @@ function strategyCard(c) {
         <div class="fg" style="grid-column:1/-1;"><label>名称</label><input name="name" value="${safe}" required></div>
         <div class="fg"><label>纬度</label><input type="number" step="0.0001" name="lat" value="${c.lat}" required></div>
         <div class="fg"><label>经度</label><input type="number" step="0.0001" name="lng" value="${c.lng}" required></div>
+        <div class="fg" style="grid-column:1/-1;"><label>监控位置</label>
+          <button class="btn ghost sm pick-loc-btn" type="button">📍 地图选点</button>
+        </div>
         <div class="fg"><label>烈度下限</label><input type="number" step="0.1" name="min_intensity" value="${c.min_intensity}" required></div>
         <div class="fg"><label>烈度上限</label><input type="number" step="0.1" name="max_intensity" value="${c.max_intensity}" required></div>
         <div class="fg"><label>距离上限 (km)</label><input type="number" step="10" name="max_distance" value="${c.max_distance || 1000}" required></div>
@@ -374,6 +554,10 @@ function strategyCard(c) {
         <div class="fg"><label>eqlist 兜底</label><select name="eqlist_fallback">
           <option value="off" ${!c.eqlist_fallback ? 'selected' : ''}>关闭</option>
           <option value="on" ${c.eqlist_fallback ? 'selected' : ''}>开启</option>
+        </select></div>
+        <div class="fg"><label>启用策略</label><select name="enabled">
+          <option value="on" ${enabled ? 'selected' : ''}>启用</option>
+          <option value="off" ${!enabled ? 'selected' : ''}>停用</option>
         </select></div>
         <div class="fg" style="grid-column:1/-1;"><label>Bark PUSH URL</label><input name="push_url" value="${esc(c.push_url || '')}" placeholder="留空则保持原地址"></div>
         <div class="fg" style="grid-column:1/-1;"><label>详情页地址</label><input name="panel_url" value="${esc(c.panel_url || '')}" placeholder="https://eew.example.com"></div>
@@ -798,7 +982,8 @@ async function pageMap(view) {
     </div>
     <div class="card"><div class="map-box" style="height:640px;"><div id="main-map"></div>
       <div class="map-legend">
-        <div class="row"><span class="sw" style="background:#37e39b"></span>监控点</div>
+        <div class="row"><span class="sw" style="background:#37e39b"></span>监控点（启用）</div>
+        <div class="row"><span class="sw" style="background:#6b7280"></span>监控点（停用）</div>
         <div class="row"><span class="sw" style="background:#ff4d4d"></span>地震 M≥7</div>
         <div class="row"><span class="sw" style="background:#ffb020"></span>地震 M&lt;7</div>
       </div>
@@ -813,9 +998,14 @@ async function pageMap(view) {
     const lat = Number(dev.lat), lng = Number(dev.lng);
     if (!isFinite(lat) || !isFinite(lng) || (!lat && !lng)) return;
     pts.push([lat, lng]);
+    const on = dev.enabled !== false;
     L.circleMarker([lat, lng], {
-      radius: 7, color: '#fff', weight: 2, fillColor: '#37e39b', fillOpacity: 1
-    }).addTo(map).bindPopup('<b>' + esc(dev.name) + '</b><br>烈度阈值 ' + dev.min_intensity + '–' + dev.max_intensity);
+      radius: 7, color: '#fff', weight: 2,
+      fillColor: on ? '#37e39b' : '#6b7280', fillOpacity: on ? 1 : 0.55
+    }).addTo(map).bindPopup(
+      '<b>' + esc(dev.name) + '</b>' + (on ? '' : ' <span style="color:#93a4b8">（已停用）</span>') +
+      '<br>烈度阈值 ' + dev.min_intensity + '–' + dev.max_intensity
+    );
   });
   (d.earthquakes || []).forEach(ev => {
     const lat = Number(ev.lat), lng = Number(ev.lng);

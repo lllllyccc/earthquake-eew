@@ -39,6 +39,11 @@ class StrategyBody(BaseModel):
     push_url: str = Field(default="", max_length=512)
     panel_url: str = Field(default="", max_length=512)
     eqlist_fallback: bool = False
+    enabled: bool = True
+
+
+class StrategyToggleBody(BaseModel):
+    enabled: bool
 
 
 class InviteCreateBody(BaseModel):
@@ -52,6 +57,15 @@ class ResetPasswordBody(BaseModel):
 
 class SettingsBody(BaseModel):
     settings: dict
+
+
+def _invalidate_config_cache() -> None:
+    """写策略后立即让预警链路重新读库，避免最长 2s 的旧配置窗口。"""
+    try:
+        from monitor import _invalidate_config_cache as inv  # type: ignore
+        inv()
+    except Exception:
+        pass
 
 
 def _sanitize_strategy(s: dict, include_secret: bool = False) -> dict:
@@ -68,6 +82,7 @@ def _sanitize_strategy(s: dict, include_secret: bool = False) -> dict:
         "call": s["call"],
         "panel_url": s["panel_url"],
         "eqlist_fallback": s["eqlist_fallback"],
+        "enabled": s.get("enabled", True),
         "created_at": s.get("created_at"),
         "updated_at": s.get("updated_at"),
         "push_url_set": bool(s.get("push_url")),
@@ -130,6 +145,7 @@ def api_create_strategy(body: StrategyBody, request: Request):
     user = auth.require_user(request)
     _validate_strategy(body)
     sid = db.create_strategy(user["id"], body.model_dump())
+    _invalidate_config_cache()
     return {"ok": True, "id": sid, "strategy": _sanitize_strategy(db.get_strategy(sid), include_secret=True)}
 
 
@@ -149,7 +165,28 @@ def api_update_strategy(strategy_id: int, body: StrategyBody, request: Request):
     ok = db.update_strategy(strategy_id, None if user["role"] == "admin" else user["id"], data)
     if not ok:
         raise HTTPException(status_code=404, detail="策略不存在")
+    _invalidate_config_cache()
     return {"ok": True, "strategy": _sanitize_strategy(db.get_strategy(strategy_id), include_secret=True)}
+
+
+@router.post("/api/strategies/{strategy_id}/enabled")
+def api_toggle_strategy(strategy_id: int, body: StrategyToggleBody, request: Request):
+    """快速启用/停用策略，无需提交完整表单。"""
+    user = auth.require_user(request)
+    existing = db.get_strategy(strategy_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="策略不存在")
+    if existing["user_id"] != user["id"] and user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="无权修改该策略")
+    ok = db.update_strategy(
+        strategy_id,
+        None if user["role"] == "admin" else user["id"],
+        {"enabled": body.enabled},
+    )
+    if not ok:
+        raise HTTPException(status_code=404, detail="策略不存在")
+    _invalidate_config_cache()
+    return {"ok": True, "id": strategy_id, "enabled": body.enabled}
 
 
 @router.delete("/api/strategies/{strategy_id}")
@@ -161,6 +198,7 @@ def api_delete_strategy(strategy_id: int, request: Request):
     if existing["user_id"] != user["id"] and user["role"] != "admin":
         raise HTTPException(status_code=403, detail="无权删除该策略")
     db.delete_strategy(strategy_id, None if user["role"] == "admin" else user["id"])
+    _invalidate_config_cache()
     return {"ok": True}
 
 
@@ -227,6 +265,7 @@ def _to_legacy(s: dict) -> dict:
         "PUSH_URL": s.get("push_url") or "",
         "PANEL_URL": s.get("panel_url") or "",
         "EQLIST_FALLBACK": s.get("eqlist_fallback") or False,
+        "ENABLED": s.get("enabled", True),
     }
 
 

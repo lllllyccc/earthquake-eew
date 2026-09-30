@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS strategies (
   push_url TEXT NOT NULL DEFAULT '',
   panel_url TEXT NOT NULL DEFAULT '',
   eqlist_fallback INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -87,6 +88,10 @@ def init_db() -> None:
     with _write_lock:
         conn = _connect()
         conn.executescript(SCHEMA)
+        # 旧库补列：CREATE TABLE IF NOT EXISTS 不会追加新字段
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(strategies)").fetchall()}
+        if "enabled" not in cols:
+            conn.execute("ALTER TABLE strategies ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
         conn.commit()
 
 
@@ -348,7 +353,7 @@ def revoke_invite_code(code: str) -> bool:
 # ---------- strategies ----------
 _STRATEGY_FIELDS = (
     "name", "lat", "lng", "min_intensity", "max_intensity", "max_distance",
-    "sound", "call", "push_url", "panel_url", "eqlist_fallback",
+    "sound", "call", "push_url", "panel_url", "eqlist_fallback", "enabled",
 )
 
 
@@ -367,6 +372,7 @@ def _row_to_strategy(row) -> dict:
         "push_url": row["push_url"],
         "panel_url": row["panel_url"],
         "eqlist_fallback": bool(row["eqlist_fallback"]),
+        "enabled": bool(row["enabled"]) if row["enabled"] is not None else True,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -379,8 +385,8 @@ def create_strategy(user_id: int, data: dict) -> int:
         cur = conn.execute(
             """INSERT INTO strategies
                (user_id, name, lat, lng, min_intensity, max_intensity, max_distance,
-                sound, call, push_url, panel_url, eqlist_fallback, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                sound, call, push_url, panel_url, eqlist_fallback, enabled, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 user_id,
                 data.get("name") or "",
@@ -394,6 +400,7 @@ def create_strategy(user_id: int, data: dict) -> int:
                 data.get("push_url") or "",
                 data.get("panel_url") or "",
                 1 if data.get("eqlist_fallback") else 0,
+                1 if data.get("enabled", True) else 0,
                 now,
                 now,
             ),
@@ -411,7 +418,7 @@ def update_strategy(strategy_id: int, user_id: int | None, data: dict) -> bool:
             continue
         sets.append(f"{key}=?")
         val = data[key]
-        if key == "eqlist_fallback":
+        if key in ("eqlist_fallback", "enabled"):
             val = 1 if val else 0
         elif key in ("lat", "lng", "min_intensity", "max_intensity", "max_distance"):
             val = float(val)
@@ -465,10 +472,16 @@ def list_strategies(user_id: int | None = None) -> list:
     return [_row_to_strategy(r) for r in rows]
 
 
-def strategies_legacy(user_id: int | None = None) -> list:
-    """预警链路兼容的旧字段命名策略列表。"""
+def strategies_legacy(user_id: int | None = None, only_enabled: bool = True) -> list:
+    """预警链路兼容的旧字段命名策略列表。
+
+    only_enabled=True（默认）只返回启用中的策略——触发判定用；
+    UI/地图需要展示已停用策略时传 False。
+    """
     out = []
     for s in list_strategies(user_id):
+        if only_enabled and not s.get("enabled", True):
+            continue
         out.append({
             "id": s["id"],
             "user_id": s["user_id"],
@@ -483,6 +496,7 @@ def strategies_legacy(user_id: int | None = None) -> list:
             "PUSH_URL": s["push_url"] or "",
             "PANEL_URL": s["panel_url"] or "",
             "EQLIST_FALLBACK": s["eqlist_fallback"],
+            "ENABLED": s.get("enabled", True),
         })
     return out
 
@@ -534,8 +548,8 @@ def migrate_strategies_batch(user_id: int, items: list) -> int:
                 conn.execute(
                     """INSERT INTO strategies
                        (user_id, name, lat, lng, min_intensity, max_intensity, max_distance,
-                        sound, call, push_url, panel_url, eqlist_fallback, created_at, updated_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        sound, call, push_url, panel_url, eqlist_fallback, enabled, created_at, updated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         user_id,
                         data.get("name") or "",
@@ -549,6 +563,7 @@ def migrate_strategies_batch(user_id: int, items: list) -> int:
                         data.get("push_url") or "",
                         data.get("panel_url") or "",
                         1 if data.get("eqlist_fallback") else 0,
+                        1 if data.get("enabled", True) else 0,
                         now,
                         now,
                     ),

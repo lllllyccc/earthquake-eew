@@ -1490,14 +1490,16 @@ def view_ws_logs(level: str = "all"):
 def api_map_data(request: Request):
     devices = []
     user = auth_module.current_user(request)
-    cfgs = db_module.strategies_legacy(user["id"]) if user is not None else []
+    cfgs = db_module.strategies_legacy(user["id"], only_enabled=False) if user is not None else []
     for c in cfgs:
         devices.append({
             "name": c.get("name", ""),
             "lat": c.get("MY_LAT", 0),
             "lng": c.get("MY_LNG", 0),
             "min_intensity": c.get("MIN_INTENSITY", 0),
-            "max_intensity": c.get("MAX_INTENSITY", 12)
+            "max_intensity": c.get("MAX_INTENSITY", 12),
+            "enabled": c.get("ENABLED", True),
+            "id": c.get("id"),
         })
     
     earthquakes = []
