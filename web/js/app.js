@@ -186,9 +186,7 @@ function openLocationPicker(opts) {
 
   requestAnimationFrame(() => {
     map = L.map('picker-map').setView([startLat, startLng], startZoom);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap', maxZoom: 18
-    }).addTo(map);
+    addBaseMap(map);
     setPicked(startLat, startLng, false);
     map.on('click', e => setPicked(e.latlng.lat, e.latlng.lng, false));
     marker.on('dragend', () => {
@@ -263,6 +261,15 @@ function _destroyMaps() {
   while (_liveMaps.length) {
     try { _liveMaps.pop().remove(); } catch (e) { /* 忽略已失效实例 */ }
   }
+}
+
+/* OSM 官方瓦片按使用政策会返回 403 Access blocked，统一改用 CARTO 暗色底图 */
+function addBaseMap(map) {
+  return L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+    subdomains: 'abcd',
+    maxZoom: 19
+  }).addTo(map);
 }
 
 function parseHash() {
@@ -798,9 +805,7 @@ function renderGridMap(r, dt) {
   if (!window.L) { box.innerHTML = '<div class="empty">Leaflet 未加载（CDN 不可用）</div>'; return; }
   box.innerHTML = '';
   const map = _trackMap(L.map('grid-map', { zoomControl: true }).setView([r.epicenter.lat, r.epicenter.lng], 7));
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '&copy; OpenStreetMap', maxZoom: 14
-  }).addTo(map);
+  addBaseMap(map);
   const latStep = r.lats.length > 1 ? r.lats[1] - r.lats[0] : r.res_km / 111;
   const lngStep = r.lngs.length > 1 ? r.lngs[1] - r.lngs[0] : r.res_km / 111;
   let maxI = -1, cnt6 = 0;
@@ -990,9 +995,7 @@ async function pageMap(view) {
     </div></div>`;
   if (!window.L) { $('#main-map').innerHTML = '<div class="empty">Leaflet 未加载（CDN 不可用）</div>'; return; }
   const map = _trackMap(L.map('main-map').setView([33, 105], 4));
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '&copy; OpenStreetMap', maxZoom: 14
-  }).addTo(map);
+  addBaseMap(map);
   const pts = [];
   (d.devices || []).forEach(dev => {
     const lat = Number(dev.lat), lng = Number(dev.lng);
