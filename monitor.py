@@ -224,12 +224,8 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         level = "active"
         sound = sound_type
         call = "0"
+    # 测试推送沿用策略配置的声音/级别，避免测出来的听感与真实预警不一致
 
-    if is_test:
-        level = "active"
-        sound = sound_type if sound_type != "normal" else "electronic"
-        call = "0"
-    
     url = f"{base_push_url}/{title}/{body}"
     panel_base = (loc_cfg.get("PANEL_URL") or "https://eew.example.com").rstrip("/")
     kappa = 0.0

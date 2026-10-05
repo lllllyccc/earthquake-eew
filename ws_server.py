@@ -229,8 +229,7 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         level, sound, call = "critical", sound_type, "1"
     else:
         level, sound, call = "active", sound_type, "0"
-    if is_test:
-        level, sound, call = "active", (sound_type if sound_type != "normal" else "electronic"), "0"
+    # 测试推送与真实预警共用同一套声音配置，便于核对听感
     panel_base = (loc_cfg.get("PANEL_URL") or "https://eew.example.com").rstrip("/")
     kappa = 0.0
     mech = 0
