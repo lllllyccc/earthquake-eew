@@ -748,7 +748,7 @@ async def _security_headers(request: Request, call_next):
         "default-src 'self'; img-src 'self' data: https://*.is.autonavi.com https://*.basemaps.cartocdn.com https://*.tile.openstreetmap.org https://unpkg.com; "
         "style-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net; "
         "script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net; "
-        "connect-src 'self' https://nominatim.openstreetmap.org",
+        "connect-src 'self' https://nominatim.openstreetmap.org https://photon.komoot.io",
     )
     if os.environ.get("EEW_SECURE_COOKIE", "0") == "1":
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")

@@ -127,6 +127,72 @@ function modal(html) {
 }
 
 /* ================= 地图选点 ================= */
+/* ================= 地名搜索（多源 + 模糊） ================= */
+function _scorePlace(name, label, q) {
+  const n = (name || '').toLowerCase();
+  const l = (label || '').toLowerCase();
+  const s = q.toLowerCase();
+  if (n === s || l.startsWith(s)) return 0;
+  if (n.startsWith(s)) return 1;
+  if (n.includes(s) || l.includes(s)) return 2;
+  // 拼音/前缀：查询是名称前缀的前缀也算模糊命中
+  if (s.length >= 2 && (n.startsWith(s.slice(0, 2)) || n.startsWith(s.slice(0, 3)))) return 3;
+  return 4;
+}
+
+async function searchPlaces(q) {
+  const variants = [q];
+  // 去掉常见行政后缀，有利于「武侯」→武侯区、「攀枝花市区」→攀枝花
+  const stripped = q.replace(/[市省县区镇乡村街道]{1,3}$/, '').trim();
+  if (stripped && stripped !== q && stripped.length >= 2) variants.push(stripped);
+  if (q.length >= 3) variants.push(q.slice(0, 2));
+  if (q.length >= 4) variants.push(q.slice(0, 3));
+
+  const tasks = [];
+  for (const v of variants.slice(0, 3)) {
+    // Nominatim：中文/地名权威
+    tasks.push(
+      fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&accept-language=zh&addressdetails=1&q=' + encodeURIComponent(v), {
+        headers: { 'Accept': 'application/json' }
+      }).then(r => r.ok ? r.json() : []).then(list => (list || []).map(p => ({
+        lat: Number(p.lat), lng: Number(p.lon),
+        name: (p.name || p.display_name || '').split(',')[0],
+        label: p.display_name || p.name || '',
+        src: 'nom'
+      }))).catch(() => [])
+    );
+    // Photon：拼音/英文/模糊前缀更强；不要加 lang=zh（会搜空）
+    tasks.push(
+      fetch('https://photon.komoot.io/api/?limit=5&q=' + encodeURIComponent(v))
+        .then(r => r.ok ? r.json() : { features: [] })
+        .then(d => (d.features || []).map(f => {
+          const p = f.properties || {};
+          const parts = [p.name, p.street, p.district, p.city, p.state, p.country].filter(Boolean);
+          return {
+            lat: Number(f.geometry.coordinates[1]),
+            lng: Number(f.geometry.coordinates[0]),
+            name: p.name || parts[0] || '',
+            label: parts.join(', '),
+            src: 'photon'
+          };
+        })).catch(() => [])
+    );
+  }
+
+  const all = (await Promise.all(tasks)).flat().filter(p => isFinite(p.lat) && isFinite(p.lng) && p.label);
+  const seen = new Set();
+  const uniq = [];
+  for (const p of all) {
+    const key = p.lat.toFixed(3) + ',' + p.lng.toFixed(3);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    p.score = _scorePlace(p.name, p.label, q);
+    uniq.push(p);
+  }
+  uniq.sort((a, b) => a.score - b.score);
+  return uniq.slice(0, 8);
+}
+
 function openLocationPicker(opts) {
   const o = opts || {};
   const initLat = Number(o.lat);
@@ -144,7 +210,7 @@ function openLocationPicker(opts) {
     <div class="modal-head"><span class="t">地图选点</span><button class="modal-close">&times;</button></div>
     <div class="modal-body">
       <div class="picker-toolbar">
-        <input id="picker-q" type="text" placeholder="搜索地名，如：成都 / 攀枝花 / Kunming" />
+        <input id="picker-q" type="text" placeholder="搜索地名，支持模糊：成都东 / 攀枝 / panzhi / 武侯" />
         <button class="btn sm" type="button" id="picker-search">搜索</button>
       </div>
       <div id="picker-hits" class="picker-hits"></div>
@@ -201,19 +267,18 @@ function openLocationPicker(opts) {
     if (!q) return;
     hitsEl.innerHTML = '<div class="empty" style="padding:10px;">搜索中…</div>';
     try {
-      const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&accept-language=zh&q=' + encodeURIComponent(q), {
-        headers: { 'Accept': 'application/json' }
-      });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const list = await r.json();
-      if (!list.length) { hitsEl.innerHTML = '<div class="empty" style="padding:10px;">未找到结果</div>'; return; }
+      const list = await searchPlaces(q);
+      if (!list.length) {
+        hitsEl.innerHTML = '<div class="empty" style="padding:10px;">未找到「' + esc(q) + '」，试试拼音、少打几个字，或直接点地图</div>';
+        return;
+      }
       hitsEl.innerHTML = list.map((p, i) =>
-        `<button type="button" class="picker-hit" data-i="${i}">${esc(p.display_name)}</button>`
+        `<button type="button" class="picker-hit" data-i="${i}">${esc(p.label)}</button>`
       ).join('');
       hitsEl.querySelectorAll('.picker-hit').forEach(btn => {
         btn.addEventListener('click', () => {
           const p = list[Number(btn.dataset.i)];
-          setPicked(Number(p.lat), Number(p.lon), true);
+          setPicked(p.lat, p.lng, true);
           hitsEl.innerHTML = '';
         });
       });
