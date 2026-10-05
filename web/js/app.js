@@ -339,8 +339,8 @@ async function pageDashboard(view) {
     <div class="strategy-body" style="display:block;">
       <form id="add-strategy" class="form-grid" style="grid-template-columns:1fr 1fr;">
         <div class="fg" style="grid-column:1/-1;"><label>策略名称</label><input name="name" value="新策略" required></div>
-        <div class="fg"><label>纬度</label><input type="number" step="0.0001" name="lat" value="26.57" required></div>
-        <div class="fg"><label>经度</label><input type="number" step="0.0001" name="lng" value="101.71" required></div>
+        <div class="fg"><label>纬度</label><input type="number" step="any" name="lat" value="26.57" required></div>
+        <div class="fg"><label>经度</label><input type="number" step="any" name="lng" value="101.71" required></div>
         <div class="fg" style="grid-column:1/-1;"><label>监控位置</label>
           <button class="btn ghost sm pick-loc-btn" type="button">📍 地图选点</button>
         </div>
@@ -454,8 +454,8 @@ function wirePickLocButtons() {
         lat: Number(latIn && latIn.value),
         lng: Number(lngIn && lngIn.value),
         onConfirm: (lat, lng) => {
-          if (latIn) latIn.value = lat.toFixed(5);
-          if (lngIn) lngIn.value = lng.toFixed(5);
+          if (latIn) { latIn.value = lat.toFixed(5); latIn.setCustomValidity(''); }
+          if (lngIn) { lngIn.value = lng.toFixed(5); lngIn.setCustomValidity(''); }
           toast('已更新监控位置：' + lat.toFixed(4) + ', ' + lng.toFixed(4), 'ok');
         }
       });
@@ -541,8 +541,8 @@ function strategyCard(c) {
     <div class="strategy-body">
       <form class="strategy-form form-grid" data-id="${c.id}" style="grid-template-columns:1fr 1fr;">
         <div class="fg" style="grid-column:1/-1;"><label>名称</label><input name="name" value="${safe}" required></div>
-        <div class="fg"><label>纬度</label><input type="number" step="0.0001" name="lat" value="${c.lat}" required></div>
-        <div class="fg"><label>经度</label><input type="number" step="0.0001" name="lng" value="${c.lng}" required></div>
+        <div class="fg"><label>纬度</label><input type="number" step="any" name="lat" value="${c.lat}" required></div>
+        <div class="fg"><label>经度</label><input type="number" step="any" name="lng" value="${c.lng}" required></div>
         <div class="fg" style="grid-column:1/-1;"><label>监控位置</label>
           <button class="btn ghost sm pick-loc-btn" type="button">📍 地图选点</button>
         </div>
