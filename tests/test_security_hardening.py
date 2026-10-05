@@ -35,6 +35,26 @@ class UrlGuardTest(unittest.TestCase):
         finally:
             os.environ.pop("EEW_ALLOW_HTTP_PUSH", None)
 
+    def test_dns_failure_fails_open(self):
+        """DNS 不可用时不误杀合法 Bark 地址（解析不到内网 IP，无 SSRF 风险）。"""
+        orig = urlguard._resolved_ips
+        urlguard._resolved_ips = lambda host: None
+        try:
+            ok, why = urlguard.validate_push_url("https://api.day.app/REDACTED", resolve=True)
+            self.assertTrue(ok, why)
+        finally:
+            urlguard._resolved_ips = orig
+
+    def test_resolved_private_ip_rejected(self):
+        import ipaddress
+        orig = urlguard._resolved_ips
+        urlguard._resolved_ips = lambda host: [ipaddress.ip_address("10.0.0.5")]
+        try:
+            ok, why = urlguard.validate_push_url("https://evil.example.com/x", resolve=True)
+            self.assertFalse(ok)
+        finally:
+            urlguard._resolved_ips = orig
+
 
 class HttpHardeningTest(unittest.TestCase):
     @classmethod

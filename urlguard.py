@@ -36,7 +36,8 @@ def _host_is_ip_literal(host: str) -> bool:
         return False
 
 
-def _resolved_ips(host: str) -> list:
+def _resolved_ips(host: str) -> list | None:
+    """解析主机名。返回 IP 列表；DNS 完全失败返回 None（与「解析到空」区分）。"""
     host = host.strip("[]")
     try:
         ipaddress.ip_address(host)
@@ -45,13 +46,19 @@ def _resolved_ips(host: str) -> list:
         pass
     ips = []
     try:
-        for family, _proto, _canon, sockaddr in socket.getaddrinfo(host, None):
-            try:
-                ips.append(ipaddress.ip_address(sockaddr[0]))
-            except Exception:
-                continue
+        old = socket.getdefaulttimeout()
+        socket.setdefaulttimeout(3)
+        try:
+            # getaddrinfo 返回 5 元组 (family, type, proto, canonname, sockaddr)
+            for family, _type, _proto, _canon, sockaddr in socket.getaddrinfo(host, None):
+                try:
+                    ips.append(ipaddress.ip_address(sockaddr[0]))
+                except Exception:
+                    continue
+        finally:
+            socket.setdefaulttimeout(old)
     except Exception:
-        return []
+        return None
     return ips
 
 
@@ -94,8 +101,10 @@ def validate_push_url(url: str, resolve: bool = False) -> tuple[bool, str]:
     if not resolve:
         return True, ""
     ips = _resolved_ips(host)
-    if not ips:
-        return False, "推送地址域名无法解析"
+    if ips is None:
+        # DNS 暂时不可用：不在此处否决。真正推送会走 HTTP，失败原因更准确；
+        # 且 DNS 失败无法解析出内网地址，不存在 SSRF 风险。
+        return True, ""
     for ip in ips:
         if _is_blocked_ip(ip):
             return False, "禁止指向内网/回环地址"
