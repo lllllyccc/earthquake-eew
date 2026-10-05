@@ -263,12 +263,12 @@ function _destroyMaps() {
   }
 }
 
-/* OSM 官方瓦片按使用政策会返回 403 Access blocked，统一改用 CARTO 暗色底图 */
+/* 瓦片源说明：OSM 官方有使用政策会 403；CARTO 无 key 会打水印。改用高德（中文标注、免 key） */
 function addBaseMap(map) {
-  return L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-    subdomains: 'abcd',
-    maxZoom: 19
+  return L.tileLayer('https://wprd0{s}.is.autonavi.com/appmaptile?x={x}&y={y}&z={z}&lang=zh_cn&size=1&scl=1&style=7', {
+    subdomains: ['1', '2', '3', '4'],
+    maxZoom: 18,
+    attribution: '&copy; 高德地图'
   }).addTo(map);
 }
 
