@@ -212,9 +212,11 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
     sound_type = loc_cfg.get("SOUND_TYPE", "alarm")
     call_duration = loc_cfg.get("CALL_DURATION", "0")
     
+    # Bark level: passive=不响铃不亮屏；active=横幅+亮屏；critical=强制警报
+    # 「普通通知」要亮屏看得到，但用默认提示音、不响警报 → active + default
     if sound_type == "normal":
-        level = "passive"
-        sound = ""
+        level = "active"
+        sound = "default"
         call = "0"
     elif call_duration == "1":
         level = "critical"
