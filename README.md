@@ -1,112 +1,123 @@
-# 🔴 Earthquake Early Warning System (EEW)
+# Earthquake Early Warning (EEW) System
 
-A multi-source redundant earthquake early warning system powered by a **physics-based instrumental intensity engine**: the national standard GB 18306—2015 four-zone attenuation relations serve as the physical prior, fused with GEM global active-fault geometry, Vs30 site effects, and multi-source uncertainty propagation, mapped to instrumental intensity per GB/T 17742—2020, then pushed to phones via Bark with countdown and full algorithm details.
+An earthquake early warning research and engineering prototype for multi-source real-time data ingestion, physics-based instrumental intensity estimation, and configurable alert delivery. The system ingests upstream EEW messages, estimates intensity at user-defined target locations, and exposes its results through a web console and optional Bark notifications.
 
-Full derivation, formulas, and validation are documented in the [research paper (Chinese)](PAPER-地震预警烈度估算方法.md), which is also rendered online inside the web console.
+The intensity-estimation module uses the four-zone ground-motion attenuation relations of GB 18306—2015 as a physical prior. It combines these with GEM active-fault geometry, Vs30 site amplification, and first-order uncertainty propagation, and maps the predicted ground-motion parameters to instrumental intensity according to GB/T 17742—2020.
 
-## ✨ Core Algorithm
+The derivation, parameterization, and validation of the method are documented in the [algorithm report (Chinese)](PAPER-地震预警烈度估算方法.md), which is also rendered in the web console.
+
+## Method
 
 ### Calculation Pipeline
 
 ```
-Magnitude / epicenter / depth → magnitude normalization & jitter control
-  → source geometry (point/line smoothstep transition + GEM probabilistic weighting)
-  → attenuation zone (GB 18306—2015 four zones, 40 km boundary blending)
-  → Vs30 site effects (four-level fallback + independent PGA/PGV amplification)
-  → PGA/PGV attenuation prediction (with high-frequency absorption term)
-  → deep-event correction & near-field saturation → far-field dual truncation
-  → instrumental intensity mapping (GB/T 17742—2020)
-  → multi-source σ synthesis & exceedance probability P(I≥T)
+Magnitude, epicenter, depth
+  -> magnitude normalization and update stabilization
+  -> source geometry (point-to-line transition and GEM candidate weighting)
+  -> attenuation zone selection (GB 18306-2015; boundary blending)
+  -> Vs30 site amplification
+  -> PGA/PGV prediction (including high-frequency absorption)
+  -> deep-source correction and near-field saturation
+  -> instrumental intensity mapping (GB/T 17742-2020)
+  -> uncertainty propagation and exceedance probability
 ```
 
-### 1) Physical Prior: GB 18306—2015 Four-Zone Attenuation
+### 1. Ground-Motion Attenuation and Zoning
 
-- Zones are switched automatically by coordinates: **East Strong-Motion Region / Moderate Region / Xinjiang Region / Tibet-Qinghai Region**, each with its own long-axis PGA/PGV coefficients and magnitude segments (M≤6.5 / M>6.5). Official applicable range: M4.5~8.0 (moderate zone 4.5~7.0), R≤200 km, rock site.
-- The attenuation includes a high-frequency medium absorption term `-D·Rhyp` for smooth continuous log-decay in the far field.
-- **Zone-boundary blending**: a 40 km buffer blends coefficients near zone borders to avoid intensity steps when a target crosses a boundary.
-- **Far-field extrapolation + dual truncation**: beyond 200 km the same relation is extrapolated; a point is declared "no feel" when PGA<0.5 cm/s² or PGV<0.2 cm/s (configurable).
-- **Near-field saturation**: for M≥7.5, PGA is clamped to the physical limit of 1.2 g (1176 cm/s²); an optional tanh continuous-saturation mode is available.
-- **Deep-event correction** transitions continuously: 60–100 km is the main correction band; 30–120 km only marks deep-source uncertainty — no hard-threshold jumps.
+- The attenuation relation is selected from the epicentral coordinates: Eastern Strong-Motion Region, Moderate Seismicity Region, Xinjiang Region, or Tibet–Qinghai Region. Each region uses its own long-axis PGA and PGV coefficients, with a magnitude split at M6.5. The published applicability ranges are M4.5–8.0 (4.5–7.0 for the Moderate Seismicity Region), epicentral distance R ≤ 200 km, and rock-site conditions. The implementation extrapolates beyond these ranges; such results require explicit interpretation.
+- For regions with sufficient station data (currently the Japan and Turkey subsets), a regionally fitted GMPE can replace the GB extrapolation. This adaptation is enabled by default when `data/gmpe_regional.json` is present and can be disabled with `EEW_GMPE_REGIONAL=0`. China and other regions retain the GB 18306—2015 relation.
+- An optional high-frequency absorption term, `-D·Rhyp`, is available to modify the logarithmic attenuation in the far field. Its default coefficient is `D = 0`.
+- Within 40 km of a zone boundary, adjacent coefficients are blended by distance to reduce discontinuities when a target location crosses a boundary.
+- The default operational configuration applies a smoothstep perception fade that maps synthetic intensity to zero over the interval [0.5, 1.5] and leaves values above 1.5 unchanged. Beyond the far-field distance threshold, when both predicted ground-motion values fall below their floors (PGA < 0.5 cm/s² and PGV < 0.2 cm/s), the result is marked with the diagnostic flag `truncated`; this flag does not by itself set the returned intensity to zero. These thresholds are configurable.
+- Deep-source corrections vary continuously over 30–120 km, with 60–100 km as the primary correction interval.
+- For M ≥ 7.5, PGA is capped at 1.2 g (1176 cm/s²). A tanh-based continuous-saturation option is also available.
 
-### 2) Source Geometry: Point/Line smoothstep + GEM Fault Probability Weighting
+### 2. Source Geometry and Fault Constraints
 
-- **Continuous transition instead of hard switching**: M≤6.0 uses a pure point source; 6.0–7.5 uses a smoothstep weight (zero derivative at both ends, so small magnitude updates cannot cause intensity jumps); M≥7.5 fully enables the line source.
-- **GEM Global Active Faults Database** (2,603 polylines): multiple candidates are probability-weighted by distance likelihood, slip rate, and a subduction-thrust prior; per-candidate ground motion is computed point-wise and mixed in log space, `lgY_mix = Σpᵢ·lgYᵢ`, with a conservative worst-case candidate bound (better to over-warn).
-- **Localized rupture length**: Wells–Coppersmith M–L relations calibrated by slip type (strike-slip / reverse / generic); the **envelope factor κ(M)** ramps smoothly from 2.0 to 2.5 (M6→M8.5) to cover worst-case unilateral/bilateral rupture.
-- **Fallback where no fault is hit**: azimuth-uncertainty ellipse + radial envelope, so isolated regions are not missed.
-- **Delayed USGS focal-mechanism updates** (tolerance 50 km / 10 min / 0.5 mag): fused at high weight with GEM once matched, emitting a `source_conflict` flag for manual review.
+- The source model uses a pure point source for M ≤ 6.0 and a full line source for M ≥ 7.5. Between these magnitudes, a smoothstep weight blends the two geometries; the weight has zero derivative at both ends, so small magnitude updates do not produce abrupt intensity changes.
+- Candidate faults from the GEM Global Active Faults Database (2,603 polylines) are weighted by distance likelihood, slip rate, and a subduction-thrust prior. Ground motion is computed for each candidate and combined in log space as `lgY_mix = Σ pᵢ·lgYᵢ`.
+- By default, rupture length is computed from magnitude using the Cheng et al. (2020) continental RLD relations, classified by fault type (strike-slip, reverse, normal, or generic). The Wells–Coppersmith (1994) RLD relations can be selected with `EEW_RUPTURE_RELATION=wc94`. Computed lengths are capped at 400 km.
+- The envelope factor κ(M) increases smoothly from 2.0 to 2.5 as M increases from 6.5 to 8.5, accounting for unilateral and bilateral rupture cases.
+- Where no GEM fault is selected, an azimuth-uncertainty ellipse and a radial envelope provide a fallback geometry.
+- Delayed USGS focal-mechanism updates are matched with tolerances of 50 km, 10 min, and 0.5 magnitude units. A matched mechanism is merged into the candidate set as a high-weight candidate, and a `source_conflict` flag is emitted when the mechanism strike and the GEM estimate disagree.
 
-### 3) Site Effects: Four-Level Vs30 Fallback
+### 3. Site Amplification
 
-| Priority | Source | vs30_source |
+| Priority | Data source | `vs30_source` |
 |---|---|---|
-| 1 | Borehole-constrained 2024 edition 30″ grid (mainland China NewSCK) | `local_borehole` |
+| 1 | Borehole-constrained 30″ grid for mainland China (2024 NewSCK edition) | `local_borehole` |
 | 2 | USGS global 30″ hybrid Vs30 model | `global_model` |
-| 3 | Geomorphology proxy (basin/plain/plateau typical values) | `geomorphology_proxy` |
-| 4 | Default bedrock 500 m/s | `default_fallback` |
+| 3 | Geomorphological proxy (representative values for basin, plain, and plateau) | `geomorphology_proxy` |
+| 4 | Default bedrock value of 500 m/s | `default_fallback` |
 
-PGA and PGV use **independent site amplification** (velocity-type ground motion is more sensitive to soft soil); every query returns `(vs30, vs30_source)` for audit logging and σ calibration.
+PGA and PGV use separate site amplification factors because velocity-type ground motion is more sensitive to soft-soil conditions; PGV amplification is enabled by default. Each query returns the selected `(vs30, vs30_source)` pair for logging and uncertainty calibration. A nonlinear site-response module, calibrated against J-SHIS data, is also available. Its default `shadow` mode reports the nonlinear factors in the output without modifying the operational intensity; `apply` and `off` modes can be selected with `EEW_SITE_NL_MODE`.
 
-### 4) National-Standard Mapping: GB/T 17742—2020
+### 4. Instrumental Intensity Mapping
+
+The ground-motion estimates are converted to instrumental intensity by
 
 ```
 I_A = 3.17·lg(PGA[m/s²]) + 6.59
 I_V = 3.00·lg(PGV[m/s])  + 9.77
 ```
 
-The two estimates are averaged when they differ by ≤1 degree, and the final result is clamped to [1.0, 12.0]; the physical floor of 1.0 means "no feel", while strategy-level trigger thresholds are configured independently.
+The implementation uses the arithmetic mean of the two estimates. Because this weighting does not vary with distance, the mapped intensity remains monotonic in distance; the difference `I_A − I_V` is reported separately through the `intensity_control` diagnostic. The mapped value is limited to the interval [0, 12]. The default operational lower bound is 0.0; academic mode enforces a lower bound of 1.0, which denotes not felt. Strategy-level alert thresholds are configured independently of this lower bound.
 
-### 5) Uncertainty: Multi-Source σ Synthesis & Exceedance Probability
+### 5. Uncertainty and Magnitude Updates
 
-- A **first-order error propagation** combines `σ = f(σ_att, σ_M, σ_R, σ_site, σ_source)`, with σ_M varying by report number (0.35 on the first report → 0.10 on the final) and σ_R built on a 15 km base plus deep/far/early-report surcharges.
-- Outputs include the intensity interval `[I−σ, I+σ]` and exceedance probabilities `P(I≥3/4/5/6/7)` for triggering logic and visualization.
-- **Magnitude jitter control**: upward revisions are accepted at 0.2, downward ones require 0.3 confirmation, preventing repeated intensity flips from tiny automatic updates.
+- A first-order error-propagation scheme combines the attenuation, magnitude, distance, site, and source terms: `σ = f(σ_att, σ_M, σ_R, σ_site, σ_source)`.
+- The magnitude uncertainty `σ_M` varies with report sequence, from 0.35 on the first report to 0.10 on the final report. The distance uncertainty `σ_R` uses a 15 km base value with additional terms for deep events, far-field paths, and early reports.
+- The engine returns the interval `[I − σ, I + σ]` and exceedance probabilities `P(I ≥ 3/4/5/6/7)` for alert logic and visualization.
+- Magnitude-update stabilization accepts upward revisions of 0.2 or more. Downward revisions require a 0.3 confirmation. This reduces repeated intensity changes caused by small automatic updates.
 
-### 6) Residual Closure & Calibration
+### 6. Residual Calibration
 
-- A **measured station PGA/PGV library** is maintained: 10 events / 1,494 stations / 1,559 records, including Tohoku 2011 K-NET/KiK-net (1,204 stations), Turkey 2023 ×2 (337 stations), Nepal 2015 NEIC, and Chinese strong-motion records from the literature (Lushan 51BXD 1005 cm/s², Maduo Dawu, Wenchuan Wolong + Qingping, Luding T2471, Changning).
-- Residual decomposition drives a **region × distance segment semi-correction** (JP/TR mid-to-far field up by half; near field and deep events untouched), plus an **event-level δ_event shadow calibration** hook (early stations only; stations with R<100 km are excluded to avoid near-field geometric artifacts).
-- Results: event-averaged log-PGA bias **+0.03** (n=1545); PGV systematic under-prediction **+0.21** after correction (n=1537); China has 6 PGA samples (only 2 with PGV), so the CN correction stays 0 for now.
-- Regression suite: **40/40 PASS**; great-earthquake checks: GEM weighted strikes **4/4 PASS** (Turkey 2023×2, Nepal 2015, Tohoku 2011), with city-level checks at **FAIL=1 (only the known conservative over-estimate at Pokhara) / WARN=0**.
+- The baseline measured-station library (`data/station_obs.json`) contains 10 events, 1,494 stations, and 1,559 records. Sources include K-NET/KiK-net for the 2011 Tohoku event (1,204 stations), stations from the two 2023 Turkey events (337 stations), NEIC stations for the 2015 Nepal event, and Chinese strong-motion records from the literature, including Lushan 51BXD (1005 cm/s²), Maduo Dawu, Wenchuan Wolong and Qingping, Luding T2471, and Changning.
+- An expanded Chinese strong-motion library (`data/station_obs_cn.json`) contains 502 events, 11,010 stations, and 35,821 records. It is used by the China calibration and data-building scripts.
+- Regional GMPE coefficients for Japan and Turkey are stored in `data/gmpe_regional.json` and were fitted from the station library. The PGV residual model (`data/pgv_residual_model.json`) applies a half-scale regional and distance correction for Japan and Turkey at R ≥ 100 km; the correction is zero for China, Nepal, and other regions. The rationale and A/B comparison are documented in the reports under `reports/`.
+- In the regional GMPE A/B evaluation of 2026-08-27 (`reports/regional-gmpe-ab.md`), enabling the regional layer reduced the Japan PGA log-bias from −0.172 to −0.082 and the Turkey PGV log-bias from +0.366 to −0.050. The China subset was unchanged and contained six PGA samples.
+- The GEM weighted-strike check passes for all four reference great earthquakes: the two 2023 Turkey events, the 2015 Nepal event, and the 2011 Tohoku event. In the city-level comparison, the single failing case is Pokhara, which is a known conservative overestimate.
 
-> **Academic mode (optional)**: the default "product mode" applies two artificial controls — far-field no-feel truncation to 0, and a 60% worst-case-candidate boost (better to over-warn). Setting `EEW_ACADEMIC_INTENSITY=1` (or choosing "academic mode" in the Algorithm Lab) keeps the physical extrapolated values, removes the worst-case boost, and returns 1.0 (no-feel) as the lower bound per the national standard, so the computed intensity stays closer to the academic definition. Both `intensity` (product) and `intensity_academic` are always returned side by side.
+### 7. Operational and Academic Modes
 
-### 7) Performance
+The operational mode is the default. It applies two conservative transformations: (i) synthetic intensity passes through the smoothstep perception fade over [0.5, 1.5], and (ii) multi-candidate ground motion mixes the log-space expectation with weight 0.4 and the log-space worst candidate with weight 0.6 (`SOURCE_MIX_CONSERVATIVE=0.4`). Setting `EEW_ACADEMIC_INTENSITY=1`, or selecting academic mode in the Algorithm Lab, removes both transformations, uses the pure expectation of the candidate distribution, and applies the GB/T 17742—2020 lower bound of 1.0. Both `intensity` and `intensity_academic` are returned so that the two definitions can be compared directly.
 
-| Scenario | Measured | Engineering target |
+### 8. Performance
+
+| Scenario | Reference time | Engineering target |
 |---|---:|---:|
-| Single point, hot call (incl. GEM candidates/mixing/σ) | 0.47 ms | <3 ms |
-| M8 grid (~13,000 points, warm) | 14.6 ms | <50 ms |
+| Single-point warm call, including GEM candidate search, mixing, and uncertainty | 0.47 ms | < 3 ms |
+| M8 grid with about 13,000 points, warm | 14.6 ms | < 50 ms |
 
-Grids are computed with NumPy vectorization and magnitude-dependent pruning: **circular pruning for M<7, strike-expanded bounding-box pruning for M≥7** (so a Wenchuan-style NE-trending 300 km extreme zone is never clipped by a circle).
+Grid calculations use NumPy vectorization and magnitude-dependent spatial pruning: circular bounds for M < 7 and strike-aligned expanded rectangular bounds for M ≥ 7. These figures are reference measurements on a development machine and depend on hardware and input configuration.
 
-## System Features
+## System Components
 
-- **Triple data-source redundancy** — primary wolfx.jp + backup P2P (JMA) / USGS polling with automatic failover
-- **Multi-strategy alerts** — per-device strategies (intensity range, distance cap, alert sound, repeated calling)
-- **Phone push detail page** — countdown plus algorithm fields (envelope κ, P(≥4/5/6), intensity control, fault candidates)
-- **Algorithm showcase console** — single-page app: Dashboard / Lab / Validation / Paper / Map / Logs / Push
-- **Smart health monitoring** — checks every 5 minutes; alerts only after 90 minutes of continuous anomaly
-- **Auto deployment** — GitHub Actions deploys on every push
+- **Data acquisition (`ws_server.py`):** receives real-time messages from wolfx.jp as the primary source and from P2P (Japan) and USGS polling as backups, with automatic failover.
+- **Alert processing and web service (`monitor.py`):** FastAPI application providing account and strategy management, intensity calculation, Bark notifications, and the single-page web console.
+- **Data and access management (`db.py`, `auth.py`, `account_api.py`):** SQLite persistence, invitation-code registration, per-user strategy isolation, and administrative functions.
+- **Health monitoring (`status_reporter.py`):** checks service status every 5 minutes and issues a notification after an anomaly persists for 90 minutes.
+- **Source fusion and mechanism retrieval (`source_fusion.py`, `usgs_mechanism.py`):** cross-source event association, magnitude fusion, and delayed focal-mechanism updates.
 
 ## Web Console
 
 | Page | Description |
 |---|---|
-| 🏠 Dashboard | Data-source & resource status, strategy management, recent events, engine params |
-| 🧪 Algorithm Lab | Single-point full-chain calc, intensity-grid heatmap (auto pruning), GEM fault candidates |
-| 📊 Validation | Residual library by region/event, online report preview |
-| 📄 Paper | Algorithm paper rendered online (formulas + TOC + download) |
-| 🗺️ Map | Monitoring points and recent earthquakes |
-| 📋 Logs | Earthquake events (expandable strategy details) and WS connection logs |
-| 📲 Push | Manual server-status push |
+| Dashboard | Data-source and resource status, monitoring strategies, recent events, engine parameters |
+| Algorithm Lab | Single-point full-chain calculation, intensity-grid heat map, GEM fault candidates |
+| Validation | Regional and event-level residual tables, online report previews |
+| Report | Algorithm report rendered with formulas, table of contents, and download |
+| Map | Monitoring locations and recent earthquake events |
+| Logs | Earthquake events with expandable strategy details, and WebSocket connection logs |
+| Push | Manual server-status notification |
 
-## Quick Start
+## Getting Started
 
 ### Requirements
 
-- Python 3.10+
-- A public server (Ubuntu/Debian)
+- Python 3.10 or later
+- Linux (Ubuntu or Debian recommended for service deployment)
+- Bark application for mobile notifications
 
 ### Installation
 
@@ -117,49 +128,101 @@ cd earthquake-eew
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
+```
 
+### Initial Configuration
+
+Set the initial administrator credentials before the first startup:
+
+```bash
+export EEW_ADMIN_EMAIL=admin@example.com
+export EEW_ADMIN_PASSWORD='replace-with-a-strong-password'
 python -m uvicorn monitor:app --host 0.0.0.0 --port 8090
 ```
 
-### First Setup
+If these variables are not provided on first startup, the service creates a temporary administrator and writes the generated password to the log. Change that password immediately.
 
-1. Open `http://your-server-ip:8090`
-2. Add monitoring strategies on the Dashboard
-3. Fill in the Bark PUSH URL (from the Bark app)
-4. Set coordinates, intensity trigger range, and the detail-page URL
+For a complete ingestion and alert pipeline, run the collector and health monitor in separate processes as well:
+
+```bash
+python ws_server.py
+python status_reporter.py --daemon
+```
+
+In production, place the web service behind an HTTPS reverse proxy and set `EEW_SECURE_COOKIE=1`. The systemd units in `deploy/` provide a reference service configuration; see [DEPLOY.md](DEPLOY.md) and [DEPLOY_CN.md](DEPLOY_CN.md).
+
+After signing in to the web console, create a monitoring strategy with the target coordinates, intensity range, Bark PUSH URL, and optional detail-page URL. Additional users can be registered with invitation codes generated from the administration interface.
+
+### Selected Environment Variables
+
+| Variable | Purpose |
+|---|---|
+| `EEW_ADMIN_EMAIL`, `EEW_ADMIN_PASSWORD` | Initial administrator credentials created on first startup |
+| `EEW_DB_PATH` | SQLite database path; defaults to `data/app.db` |
+| `EEW_PORT` | Web and service port; defaults to `8090` |
+| `EEW_PANEL_URL` | Default public panel URL used in notification detail links. A strategy-specific Panel URL takes precedence; when neither is set, the detail link is omitted |
+| `EEW_ACADEMIC_INTENSITY` | Set to `1` to enable academic mode by default |
+| `EEW_INTERNAL_TOKEN` | Shared token for internal loopback APIs; generated in `data/internal_token` when absent |
+| `EEW_SECURE_COOKIE` | Set to `1` behind an HTTPS reverse proxy; `0` is intended for local HTTP testing |
+
+## Verification
+
+```bash
+python tests/regression.py
+python tests/regression_wide.py
+python tests/validate_megaquakes.py
+python -m unittest discover -s tests -p "test_*.py"
+```
+
+`tests/regression.py` covers the historical-event and physical-consistency checks. `tests/regression_wide.py` extends the checks across source zones, site conditions, uncertainty settings, and fallback paths. `tests/validate_megaquakes.py` evaluates GEM fault selection and city-level intensity ranges for four reference great earthquakes. The unit tests cover account management, database behavior, HTTP authorization, and push-URL validation.
 
 ## Project Structure
 
 ```
 earthquake-eew/
-├── monitor.py              # FastAPI web console + alert engine entry
-├── intensity_engine.py     # Intensity estimation engine (algorithm core)
-├── station_obs.py          # Measured station PGA/PGV library
-├── ws_server.py            # WebSocket data collector (wolfx/P2P/USGS)
-├── status_reporter.py      # Health monitor
-├── usgs_mechanism.py       # USGS focal-mechanism poller
-├── web/                    # SPA frontend (Dashboard/Lab/Validation/Paper/Map/Logs)
-├── tools/                  # Data builders & residual-analysis scripts
-├── tests/                  # Regression + great-earthquake validation
-├── data/                   # Vs30 grids / station observation DB
-├── reports/                # Residual analysis reports
-├── PAPER-地震预警烈度估算方法.md  # Algorithm paper (Chinese)
-├── deploy/                 # systemd units & startup script
-└── .github/workflows/
-    └── deploy.yml          # Auto deployment
+├── monitor.py                 # FastAPI application and alert processing
+├── ws_server.py               # WebSocket/USGS data collector
+├── intensity_engine.py        # Intensity-estimation engine
+├── station_obs.py             # Measured station PGA/PGV library
+├── source_fusion.py           # Cross-source event association and fusion
+├── usgs_mechanism.py          # USGS focal-mechanism retrieval
+├── status_reporter.py         # Service health monitoring
+├── auth.py                    # Authentication and user accounts
+├── db.py                      # SQLite persistence
+├── account_api.py             # Account and strategy API
+├── urlguard.py                # Push-URL validation
+├── web/                       # Single-page frontend
+├── tools/                     # Data construction and residual-analysis scripts
+├── tests/                     # Regression, unit, and validation tests
+├── data/                      # Vs30 grids and station observation data
+├── reports/                   # Residual-analysis reports
+├── docs/compose/              # Design and specification documents
+├── deploy/                    # systemd units and startup scripts
+├── .github/workflows/deploy.yml
+├── PAPER-地震预警烈度估算方法.md
+├── DEPLOY.md / DEPLOY_CN.md
+└── README.md / README_CN.md
 ```
 
 ## Data Sources
 
 | Source | Type | Description |
 |---|---|---|
-| [wolfx.jp](https://api.wolfx.jp) | WebSocket | Primary, China EEW real-time data |
-| [P2P Earthquake](https://api.p2pquake.net) | WebSocket | Backup, JMA Japan data |
-| [USGS](https://earthquake.usgs.gov) | Polling | Backup, global significant earthquakes + mechanisms |
+| [wolfx.jp](https://api.wolfx.jp) | WebSocket | Primary source for real-time EEW data in China |
+| [P2P Earthquake](https://api.p2pquake.net) | WebSocket | Backup source for JMA earthquake information |
+| [USGS](https://earthquake.usgs.gov) | Polling | Backup source for global significant earthquakes and focal mechanisms |
+
+## Scope and Limitations
+
+- The system is intended for research, validation, and prototype operation. Alert timeliness and correctness depend on upstream source availability, message quality, and network latency.
+- The GB 18306—2015 attenuation relations are calibrated for specified magnitude, distance, and site-condition ranges. Predictions outside those ranges are produced by explicit extrapolation and should be interpreted accordingly.
+- Calibration data have uneven regional coverage and event counts. The regional GMPE fits for Japan and Turkey are dominated by a small number of events, and the baseline comparison includes only small China and Nepal subsets. Regional corrections should be re-estimated as additional observations become available.
+- Operational and academic modes use different far-field handling and worst-case-candidate treatment. Any reported intensity should state which mode produced it.
+- The performance figures in this document are reference measurements on one development machine, not runtime guarantees.
 
 ## Documents
 
-- [Algorithm paper (Chinese)](PAPER-地震预警烈度估算方法.md): full formulas and validation for attenuation/source geometry/site/σ
+- [Algorithm report (Chinese)](PAPER-地震预警烈度估算方法.md): formulation, parameterization, and validation of the attenuation, source-geometry, site-effect, and uncertainty components
 - [Deployment guide](DEPLOY.md) / [部署文档（中文）](DEPLOY_CN.md)
 
 ## License
