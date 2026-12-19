@@ -229,7 +229,7 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
     # 测试推送沿用策略配置的声音/级别，避免测出来的听感与真实预警不一致
 
     url = f"{base_push_url}/{title}/{body}"
-    panel_base = (loc_cfg.get("PANEL_URL") or "https://eew.example.com").rstrip("/")
+    panel_base = (loc_cfg.get("PANEL_URL") or os.environ.get("EEW_PANEL_URL", "")).rstrip("/")
     kappa = 0.0
     mech = 0
     fault = ""
@@ -254,14 +254,14 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         'dist': distance_km, 'ts': int(time.time()), 'test': 1 if is_test else 0,
         'kappa': kappa, 'mech': mech, 'fault': fault, 'cands': cands_json, 'p6': p6,
     })
-    detail_url = f"{panel_base}/event?{detail_qs}"
     params = {
         "level": level,
         "volume": "5", "group": "Earthquake",
         "sound": sound,
         "call": call,
-        "url": detail_url
     }
+    if panel_base:
+        params["url"] = f"{panel_base}/event?{detail_qs}"
     try:
         res = requests.get(url, params=params, timeout=10, allow_redirects=False)
         if res.status_code in (301, 302, 303, 307, 308):

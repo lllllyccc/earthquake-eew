@@ -4,6 +4,8 @@
 用法:
   python tools/import_strong_motion_xls.py <xls路径> [--out data/station_obs_cn.json] [--limit N]
 
+依赖 pandas/xlrd；如依赖安装在额外目录，可用环境变量 EEW_SITE_PACKAGES 指定。
+
 口径:
   - 水平向 PGA/PGV 取 max(EW, NS)
   - 仪器烈度 <0 钳到 0
@@ -21,8 +23,8 @@ import station_obs as so
 
 
 def _sys_site():
-    p = r"C:\Users\USER\AppData\Local\Programs\Python\Python312\Lib\site-packages"
-    if p not in sys.path:
+    p = os.environ.get("EEW_SITE_PACKAGES", "").strip()
+    if p and p not in sys.path:
         sys.path.insert(0, p)
 
 

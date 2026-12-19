@@ -8,6 +8,16 @@ __pycache__/
 # 个人配置与密钥
 config.json
 engine_config.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+secrets/
 
 # 运行期数据 / 日志 / 事件
 *.log
@@ -49,3 +59,10 @@ tools/guest_followup.py
 _patch_*.py
 _fix_*.py
 _add_ids.py
+
+# 本地构建产物、调试资料与实验补丁（不入库）
+build/
+dist/
+debug_*.png
+local-features.patch
+tools/debug_*.py

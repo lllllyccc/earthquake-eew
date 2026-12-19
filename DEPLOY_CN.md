@@ -175,6 +175,7 @@ push 到 main 分支后自动执行:
 - `ws_connection.log` 自动维护，最多保留 500 条记录
 - `start.sh` 会在每次启动时自动清理端口冲突，无需手动 kill
 - 地图使用高德瓦片，国内访问稳定
-- Web 面板无认证，建议通过防火墙限制 8090 端口访问
+- Web 面板已启用邀请码账号体系（见 docs/compose/spec/account-system.md）；8090 端口应置于反向代理/HTTPS 之后，并在首次启动时设置 EEW_ADMIN_EMAIL/EEW_ADMIN_PASSWORD
+- 可选环境变量 `EEW_PANEL_URL` 用于设置推送详情链接的默认面板地址；策略自身的 Panel URL 优先，两者都未设置时推送不附带详情链接
 - WebSocket 使用 `ws.sock.settimeout(75)` 绕过 websocket-client 的 CLOSE frame bug
 - 地震列表数据 (cenc_eqlist/jma_eqlist) 仅记录日志，不触发预警推送

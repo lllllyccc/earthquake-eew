@@ -40,7 +40,7 @@ def parse_header(path):
 
 def main():
     ap = argparse.ArgumentParser(description="构建实测钻孔 Vs30 网格")
-    ap.add_argument("src", nargs="?", default=r"C:\Users\USER\Downloads\China_Mainland_VS30_NewSCK_30arcsec_Ver2024.dbf")
+    ap.add_argument("src", help="China_Mainland_VS30 DBF 文件路径")
     ap.add_argument("--res", type=float, default=0.05)
     ap.add_argument("--lat1", type=float, default=18.0)
     ap.add_argument("--lat2", type=float, default=54.0)

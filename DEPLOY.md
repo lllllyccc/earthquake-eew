@@ -176,5 +176,6 @@ Required Secrets:
 - `start.sh` auto-cleans port conflicts on startup
 - Map uses Gaode tiles, stable in China
 - Web panel now has invite-code accounts (see docs/compose/spec/account-system.md); keep 8090 behind reverse-proxy/HTTPS and set EEW_ADMIN_EMAIL/EEW_ADMIN_PASSWORD on first boot
+- Optional `EEW_PANEL_URL` sets the default public panel URL used in push notification detail links; a strategy's own Panel URL takes precedence, and when neither is set the detail link is omitted
 - WebSocket uses `ws.sock.settimeout(75)` to avoid websocket-client CLOSE frame bug
 - Earthquake list data (cenc_eqlist/jma_eqlist) only logs, does not trigger alerts

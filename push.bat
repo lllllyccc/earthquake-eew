@@ -4,7 +4,7 @@ cd /d "%~dp0"
 
 rem 白名单提交：只 add 源码/文档/部署脚本，避免把本地杂物（备份、会话记录、
 rem vendored 仓库、运行时数据）一并提交入库。新增需发布的文件请加到列表。
-set FILES=monitor.py ws_server.py status_reporter.py usgs_mechanism.py station_obs.py intensity_engine.py auth.py db.py account_api.py urlguard.py source_fusion.py tests tools web deploy data docs/compose docs/history requirements.txt README.md README_CN.md DEPLOY.md DEPLOY_CN.md .gitignore engine_config.json.example push.bat
+set FILES=monitor.py ws_server.py status_reporter.py usgs_mechanism.py station_obs.py intensity_engine.py auth.py db.py account_api.py urlguard.py source_fusion.py tests tools web deploy data docs/compose requirements.txt README.md README_CN.md DEPLOY.md DEPLOY_CN.md .gitignore engine_config.json.example push.bat
 
 echo [1/4] git add (白名单)
 git add %FILES%

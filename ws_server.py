@@ -232,7 +232,7 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
     else:
         level, sound, call = "active", sound_type, "0"
     # 测试推送与真实预警共用同一套声音配置，便于核对听感
-    panel_base = (loc_cfg.get("PANEL_URL") or "https://eew.example.com").rstrip("/")
+    panel_base = (loc_cfg.get("PANEL_URL") or os.environ.get("EEW_PANEL_URL", "")).rstrip("/")
     kappa = 0.0
     mech = 0
     fault = ""
@@ -264,13 +264,14 @@ def trigger_bark_alert(location, mag, intensity, countdown, loc_cfg, lat=0, lng=
         'kappa': kappa, 'mech': mech, 'fault': fault, 'cands': cands_json,
         'p4': p4, 'p5': p5, 'p6': p6, 'ictrl': ictrl,
     })
-    detail_url = f"{panel_base}/event?{detail_qs}"
     url = f"{base_push_url}/{title}/{body}"
     # 防护：GET 拼接 URL 过长可能被推送网关拒收，超限时逐步截断正文
     while len(url) > 3000 and len(body) > 32:
         body = body[:-64].rstrip() + "…"
         url = f"{base_push_url}/{title}/{body}"
-    params = {"level": level, "volume": "5", "group": "Earthquake", "sound": sound, "call": call, "url": detail_url}
+    params = {"level": level, "volume": "5", "group": "Earthquake", "sound": sound, "call": call}
+    if panel_base:
+        params["url"] = f"{panel_base}/event?{detail_qs}"
     try:
         res = requests.get(url, params=params, timeout=10)
         ok = res.status_code == 200

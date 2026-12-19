@@ -3,6 +3,8 @@
 
 zip 的 smrec 在 ~12.4 万行后损坏，读到 zlib 错误即用已收集样本。
 site_id 取前 7 位与 siteid2 对齐。
+
+输入 zip 可用环境变量 EEW_JSHIS_FLATFILE 指定（默认当前目录 flatfile_sub1-v2025r1.zip）。
 """
 from __future__ import annotations
 
@@ -15,7 +17,7 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import intensity_engine as ie
 
-ZP = r"C:\Users\USER\Downloads\flatfile_sub1-v2025r1.zip"
+ZP = os.environ.get("EEW_JSHIS_FLATFILE", "flatfile_sub1-v2025r1.zip")
 
 
 def fnum(x):
